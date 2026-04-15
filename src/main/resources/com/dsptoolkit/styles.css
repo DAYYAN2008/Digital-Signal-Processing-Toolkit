@@ -1,0 +1,196 @@
+/*
+ * DSP ToolKit — Dark Theme Stylesheet
+ * Professional dark-mode design for audio/signal processing UI
+ */
+
+/* ─── Root ─── */
+.root-pane {
+    -fx-background-color: #0d1117;
+}
+
+/* ─── Title Bar ─── */
+.title-bar {
+    -fx-background-color: linear-gradient(to right, #161b22, #1c2333);
+    -fx-border-color: transparent transparent #21262d transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
+.app-title {
+    -fx-text-fill: #e6edf3;
+    -fx-font-family: "Segoe UI", "Inter", sans-serif;
+    -fx-font-size: 18px;
+    -fx-font-weight: bold;
+}
+
+.app-subtitle {
+    -fx-text-fill: #484f58;
+    -fx-font-family: "Segoe UI", "Inter", sans-serif;
+    -fx-font-size: 13px;
+}
+
+/* ─── Controls Bar ─── */
+.toolbar-container {
+    -fx-background-color: #0d1117;
+}
+
+.controls-bar {
+    -fx-background-color: #161b22;
+    -fx-border-color: transparent transparent #21262d transparent;
+    -fx-border-width: 0 0 1 0;
+}
+
+/* ─── Buttons ─── */
+.btn-primary {
+    -fx-background-color: linear-gradient(to bottom, #238636, #1a7f37);
+    -fx-text-fill: #ffffff;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-padding: 6 14;
+    -fx-background-radius: 6;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(gaussian, rgba(35, 134, 54, 0.3), 6, 0, 0, 2);
+}
+
+.btn-primary:hover {
+    -fx-background-color: linear-gradient(to bottom, #2ea043, #238636);
+    -fx-effect: dropshadow(gaussian, rgba(35, 134, 54, 0.5), 8, 0, 0, 2);
+}
+
+.btn-primary:pressed {
+    -fx-background-color: #1a7f37;
+}
+
+.btn-secondary {
+    -fx-background-color: linear-gradient(to bottom, #30363d, #21262d);
+    -fx-text-fill: #c9d1d9;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-padding: 6 14;
+    -fx-background-radius: 6;
+    -fx-border-color: #3a424a;
+    -fx-border-radius: 6;
+    -fx-border-width: 1;
+    -fx-cursor: hand;
+}
+
+.btn-secondary:hover {
+    -fx-background-color: linear-gradient(to bottom, #3a424a, #30363d);
+    -fx-border-color: #484f58;
+}
+
+.btn-accent {
+    -fx-background-color: linear-gradient(to bottom, #1f6feb, #1a5fd0);
+    -fx-text-fill: #ffffff;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-padding: 6 14;
+    -fx-background-radius: 6;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(gaussian, rgba(31, 111, 235, 0.3), 6, 0, 0, 2);
+}
+
+.btn-accent:hover {
+    -fx-background-color: linear-gradient(to bottom, #388bfd, #1f6feb);
+    -fx-effect: dropshadow(gaussian, rgba(31, 111, 235, 0.5), 8, 0, 0, 2);
+}
+
+.btn-accent:pressed {
+    -fx-background-color: #1a5fd0;
+}
+
+/* ─── Labels ─── */
+.control-label {
+    -fx-text-fill: #8b949e;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+}
+
+.control-value {
+    -fx-text-fill: #58a6ff;
+    -fx-font-family: "Cascadia Code", "Consolas", monospace;
+    -fx-font-size: 11px;
+    -fx-background-color: #0d1117;
+    -fx-padding: 3 8;
+    -fx-background-radius: 4;
+    -fx-border-color: #21262d;
+    -fx-border-radius: 4;
+}
+
+/* ─── Sliders ─── */
+.cutoff-slider .track,
+.zoom-slider .track {
+    -fx-background-color: #21262d;
+    -fx-background-radius: 4;
+    -fx-pref-height: 6;
+}
+
+.cutoff-slider .thumb,
+.zoom-slider .thumb {
+    -fx-background-color: linear-gradient(to bottom, #58a6ff, #1f6feb);
+    -fx-background-radius: 8;
+    -fx-pref-width: 16;
+    -fx-pref-height: 16;
+    -fx-effect: dropshadow(gaussian, rgba(88, 166, 255, 0.4), 4, 0, 0, 1);
+    -fx-cursor: hand;
+}
+
+.cutoff-slider .thumb:hover,
+.zoom-slider .thumb:hover {
+    -fx-background-color: linear-gradient(to bottom, #79c0ff, #58a6ff);
+    -fx-effect: dropshadow(gaussian, rgba(88, 166, 255, 0.6), 6, 0, 0, 1);
+}
+
+.cutoff-slider .colored-track,
+.zoom-slider .colored-track {
+    -fx-background-color: linear-gradient(to right, #1f6feb, #58a6ff);
+    -fx-background-radius: 4;
+}
+
+/* ─── Separators ─── */
+.toolbar-separator {
+    -fx-background-color: transparent;
+}
+
+.toolbar-separator .line {
+    -fx-border-color: #30363d;
+    -fx-border-width: 0 1 0 0;
+}
+
+/* ─── Canvas Container ─── */
+.canvas-container {
+    -fx-background-color: #0d1117;
+}
+
+.canvas-pane {
+    -fx-background-color: #0d1117;
+    -fx-border-color: #1c2333;
+    -fx-border-width: 1;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+}
+
+/* ─── Status Bar ─── */
+.status-bar {
+    -fx-background-color: #161b22;
+    -fx-border-color: #21262d transparent transparent transparent;
+    -fx-border-width: 1 0 0 0;
+}
+
+.status-dot {
+    -fx-text-fill: #3fb950;
+    -fx-font-size: 10px;
+}
+
+.status-text {
+    -fx-text-fill: #8b949e;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+}
+
+.status-info {
+    -fx-text-fill: #484f58;
+    -fx-font-family: "Cascadia Code", "Consolas", monospace;
+    -fx-font-size: 11px;
+}
