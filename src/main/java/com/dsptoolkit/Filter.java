@@ -17,6 +17,7 @@ package com.dsptoolkit;
  *
  * @see FIRLowPassFilter
  * @see LMSAdaptiveFilter
+ * @see NotchFilter
  */
 public abstract class Filter {
 

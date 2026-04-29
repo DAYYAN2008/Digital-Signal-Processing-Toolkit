@@ -194,3 +194,66 @@
     -fx-font-family: "Cascadia Code", "Consolas", monospace;
     -fx-font-size: 11px;
 }
+
+/* ─── ComboBox (Analysis Selector) ─── */
+.analysis-combo {
+    -fx-background-color: #21262d;
+    -fx-border-color: #30363d;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-padding: 4 8;
+    -fx-cursor: hand;
+}
+
+.analysis-combo .list-cell {
+    -fx-text-fill: #c9d1d9;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-background-color: transparent;
+}
+
+.analysis-combo .arrow-button {
+    -fx-background-color: transparent;
+    -fx-padding: 0 6;
+}
+
+.analysis-combo .arrow-button .arrow {
+    -fx-background-color: #58a6ff;
+    -fx-shape: "M0 0 L4 4 L8 0 Z";
+}
+
+.analysis-combo:hover {
+    -fx-border-color: #484f58;
+    -fx-background-color: #282e38;
+}
+
+.analysis-combo:focused {
+    -fx-border-color: #1f6feb;
+    -fx-effect: dropshadow(gaussian, rgba(31, 111, 235, 0.25), 4, 0, 0, 0);
+}
+
+.analysis-combo .combo-box-popup .list-view {
+    -fx-background-color: #161b22;
+    -fx-border-color: #30363d;
+    -fx-border-radius: 6;
+    -fx-background-radius: 6;
+    -fx-effect: dropshadow(gaussian, rgba(0, 0, 0, 0.4), 10, 0, 0, 4);
+}
+
+.analysis-combo .combo-box-popup .list-view .list-cell {
+    -fx-text-fill: #c9d1d9;
+    -fx-background-color: #161b22;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-padding: 6 12;
+}
+
+.analysis-combo .combo-box-popup .list-view .list-cell:hover {
+    -fx-background-color: #21262d;
+    -fx-text-fill: #58a6ff;
+}
+
+.analysis-combo .combo-box-popup .list-view .list-cell:selected {
+    -fx-background-color: #1f6feb;
+    -fx-text-fill: #ffffff;
+}
