@@ -10,12 +10,12 @@ A JavaFX project setup with JavaFX 21.
 
 1. **Build the project:**
    ```bash
-   mvn clean compile
+   .\mvnw clean compile
    ```
 
 2. **Run the application:**
    ```bash
-   mvn javafx:run
+   .\mvnw javafx:run
    ```
 
 ## Project Structure
