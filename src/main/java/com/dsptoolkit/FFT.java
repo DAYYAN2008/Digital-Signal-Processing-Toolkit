@@ -46,8 +46,11 @@ public final class FFT {
      * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
      */
     public static Complex[] calculateFFT(Complex[] input) {
-        validateInput(input);
-        return fftRecursive(input);
+        if (input == null || input.length == 0) {
+            throw new IllegalArgumentException("Input array must not be null or empty.");
+        }
+        Complex[] paddedInput = padToPowerOfTwo(input);
+        return fftRecursive(paddedInput);
     }
 
     /**
@@ -67,6 +70,19 @@ public final class FFT {
      * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
      */
     public static Complex[] calculateIFFT(Complex[] input) {
+        return calculateIFFT(input, input.length);
+    }
+
+    /**
+     * Computes the inverse Discrete Fourier Transform, recovering the time-domain
+     * signal from frequency-domain coefficients, and truncates it to original length.
+     *
+     * @param input the frequency-domain coefficients; length must be a power of two
+     * @param originalLength the length to truncate the output to
+     * @return a new {@code Complex[]} containing the time-domain signal
+     * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
+     */
+    public static Complex[] calculateIFFT(Complex[] input, int originalLength) {
         validateInput(input);
 
         int n = input.length;
@@ -80,9 +96,10 @@ public final class FFT {
         // Forward FFT on the conjugated input
         Complex[] transformed = fftRecursive(conjugated);
 
-        // Conjugate again and scale by 1/N
-        Complex[] result = new Complex[n];
-        for (int i = 0; i < n; i++) {
+        // Conjugate again, scale by 1/N, and truncate
+        int truncateLength = (originalLength > 0 && originalLength <= n) ? originalLength : n;
+        Complex[] result = new Complex[truncateLength];
+        for (int i = 0; i < truncateLength; i++) {
             result[i] = transformed[i].conjugate().scale(1.0 / n);
         }
 
@@ -170,6 +187,34 @@ public final class FFT {
     }
 
     /**
+     * Zero-pads a complex-valued sample array to the next power of two.
+     *
+     * @param samples the complex-valued input samples
+     * @return a new array with length equal to the next power of two ≥ input length
+     * @throws IllegalArgumentException if samples is null or empty
+     */
+    public static Complex[] padToPowerOfTwo(Complex[] samples) {
+        if (samples == null || samples.length == 0) {
+            throw new IllegalArgumentException("Samples array must not be null or empty.");
+        }
+
+        int originalLength = samples.length;
+        if (isPowerOfTwo(originalLength)) {
+            return Arrays.copyOf(samples, originalLength);
+        }
+
+        int paddedLength = nextPowerOfTwo(originalLength);
+        Complex[] padded = new Complex[paddedLength];
+        for (int i = 0; i < originalLength; i++) {
+            padded[i] = samples[i];
+        }
+        for (int i = originalLength; i < paddedLength; i++) {
+            padded[i] = new Complex(0.0);
+        }
+        return padded;
+    }
+
+    /**
      * Converts a real-valued sample array into a {@code Complex[]} array suitable
      * for FFT input (imaginary parts set to zero).
      *
@@ -227,7 +272,7 @@ public final class FFT {
      * @param n the input value
      * @return the next power of two ≥ n
      */
-    private static int nextPowerOfTwo(int n) {
+    public static int nextPowerOfTwo(int n) {
         int power = 1;
         while (power < n) {
             power <<= 1;

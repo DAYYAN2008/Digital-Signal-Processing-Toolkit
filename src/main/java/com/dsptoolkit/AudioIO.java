@@ -26,6 +26,43 @@ public final class AudioIO {
     }
 
     /**
+     * Extracts a single channel's non-interleaved data from an AudioSignal.
+     *
+     * @param signal the source audio signal
+     * @param channel the channel index to extract (0 for left, 1 for right)
+     * @return a non-interleaved array of samples for the requested channel
+     */
+    public static double[] getChannel(AudioSignal signal, int channel) {
+        int frameCount = signal.getFrameCount();
+        int numChannels = signal.getChannels();
+        double[] interleaved = signal.getSamples();
+        double[] channelData = new double[frameCount];
+        for (int i = 0; i < frameCount; i++) {
+            channelData[i] = interleaved[i * numChannels + channel];
+        }
+        return channelData;
+    }
+
+    /**
+     * Recombines multiple non-interleaved channels into a single interleaved array.
+     *
+     * @param channelsData an array of channel data arrays (e.g. [left[], right[]])
+     * @return an interleaved sample array
+     */
+    public static double[] interleaveChannels(double[][] channelsData) {
+        if (channelsData == null || channelsData.length == 0) return new double[0];
+        int numChannels = channelsData.length;
+        int frameCount = channelsData[0].length;
+        double[] interleaved = new double[frameCount * numChannels];
+        for (int i = 0; i < frameCount; i++) {
+            for (int ch = 0; ch < numChannels; ch++) {
+                interleaved[i * numChannels + ch] = channelsData[ch][i];
+            }
+        }
+        return interleaved;
+    }
+
+    /**
      * Loads a WAV file from the specified path and returns it as an {@link AudioSignal}.
      * <p>
      * The raw byte stream is decoded according to the WAV file's audio format
@@ -188,5 +225,66 @@ public final class AudioIO {
             case 32 -> rawValue / 2147483648.0;
             default -> throw new IllegalArgumentException("Unsupported bit depth: " + bitsPerSample);
         };
+    }
+
+    /**
+     * Saves a normalized double array as a 16-bit PCM WAV file.
+     *
+     * @param outputFile the file to write to
+     * @param audioData  the audio samples, normalized to [-1.0, 1.0]
+     * @param sampleRate the sample rate (e.g. 44100)
+     * @throws IOException if an I/O error occurs
+     */
+    public static void saveWav(File outputFile, double[] audioData, int sampleRate) throws IOException {
+        int numChannels = 1;
+        int bitsPerSample = 16;
+        int byteRate = sampleRate * numChannels * (bitsPerSample / 8);
+        int blockAlign = numChannels * (bitsPerSample / 8);
+        int subchunk2Size = audioData.length * numChannels * (bitsPerSample / 8);
+        int chunkSize = 36 + subchunk2Size;
+
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(outputFile)) {
+            // RIFF header
+            fos.write("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            writeLittleEndianInt(fos, chunkSize);
+            fos.write("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+
+            // fmt subchunk
+            fos.write("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            writeLittleEndianInt(fos, 16); // Subchunk1Size (16 for PCM)
+            writeLittleEndianShort(fos, (short) 1); // AudioFormat (1 for PCM)
+            writeLittleEndianShort(fos, (short) numChannels);
+            writeLittleEndianInt(fos, sampleRate);
+            writeLittleEndianInt(fos, byteRate);
+            writeLittleEndianShort(fos, (short) blockAlign);
+            writeLittleEndianShort(fos, (short) bitsPerSample);
+
+            // data subchunk
+            fos.write("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII));
+            writeLittleEndianInt(fos, subchunk2Size);
+
+            // Write audio data
+            for (int i = 0; i < audioData.length; i++) {
+                double sample = audioData[i];
+                // Clip to [-1.0, 1.0]
+                if (sample > 1.0) sample = 1.0;
+                else if (sample < -1.0) sample = -1.0;
+
+                short pcm = (short) (sample * 32767.0);
+                writeLittleEndianShort(fos, pcm);
+            }
+        }
+    }
+
+    private static void writeLittleEndianInt(java.io.OutputStream os, int value) throws IOException {
+        os.write(value & 0xFF);
+        os.write((value >> 8) & 0xFF);
+        os.write((value >> 16) & 0xFF);
+        os.write((value >> 24) & 0xFF);
+    }
+
+    private static void writeLittleEndianShort(java.io.OutputStream os, short value) throws IOException {
+        os.write(value & 0xFF);
+        os.write((value >> 8) & 0xFF);
     }
 }

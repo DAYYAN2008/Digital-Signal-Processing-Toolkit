@@ -33,10 +33,20 @@
     -fx-background-color: #0d1117;
 }
 
-.controls-bar {
+.controls-scroll-pane {
     -fx-background-color: #161b22;
     -fx-border-color: transparent transparent #21262d transparent;
     -fx-border-width: 0 0 1 0;
+    -fx-background-insets: 0;
+    -fx-padding: 0;
+}
+
+.controls-scroll-pane .viewport {
+    -fx-background-color: transparent;
+}
+
+.controls-bar {
+    -fx-background-color: #161b22;
 }
 
 /* ─── Buttons ─── */
@@ -100,6 +110,14 @@
     -fx-background-color: #1a5fd0;
 }
 
+.btn-accent:disabled {
+    -fx-background-color: #21262d;
+    -fx-text-fill: #484f58;
+    -fx-effect: none;
+    -fx-cursor: default;
+    -fx-opacity: 0.6;
+}
+
 /* ─── Labels ─── */
 .control-label {
     -fx-text-fill: #8b949e;
@@ -143,9 +161,61 @@
 }
 
 .cutoff-slider .colored-track,
-.zoom-slider .colored-track {
+.zoom-slider .colored-track,
+.alpha-slider .colored-track {
     -fx-background-color: linear-gradient(to right, #1f6feb, #58a6ff);
     -fx-background-radius: 4;
+}
+
+/* ─── Alpha Slider ─── */
+.alpha-slider .track {
+    -fx-background-color: #21262d;
+    -fx-background-radius: 4;
+    -fx-pref-height: 6;
+}
+
+.alpha-slider .thumb {
+    -fx-background-color: linear-gradient(to bottom, #f0883e, #d47616);
+    -fx-background-radius: 8;
+    -fx-pref-width: 16;
+    -fx-pref-height: 16;
+    -fx-effect: dropshadow(gaussian, rgba(240, 136, 62, 0.4), 4, 0, 0, 1);
+    -fx-cursor: hand;
+}
+
+.alpha-slider .thumb:hover {
+    -fx-background-color: linear-gradient(to bottom, #ffa657, #f0883e);
+    -fx-effect: dropshadow(gaussian, rgba(240, 136, 62, 0.6), 6, 0, 0, 1);
+}
+
+/* ─── Denoise Button ─── */
+.btn-denoise {
+    -fx-background-color: linear-gradient(to bottom, #da3633, #b62324);
+    -fx-text-fill: #ffffff;
+    -fx-font-family: "Segoe UI", sans-serif;
+    -fx-font-size: 12px;
+    -fx-font-weight: bold;
+    -fx-padding: 6 14;
+    -fx-background-radius: 6;
+    -fx-cursor: hand;
+    -fx-effect: dropshadow(gaussian, rgba(218, 54, 51, 0.3), 6, 0, 0, 2);
+}
+
+.btn-denoise:hover {
+    -fx-background-color: linear-gradient(to bottom, #f85149, #da3633);
+    -fx-effect: dropshadow(gaussian, rgba(218, 54, 51, 0.5), 8, 0, 0, 2);
+}
+
+.btn-denoise:pressed {
+    -fx-background-color: #b62324;
+}
+
+.btn-denoise:disabled {
+    -fx-background-color: #21262d;
+    -fx-text-fill: #484f58;
+    -fx-effect: none;
+    -fx-cursor: default;
+    -fx-opacity: 0.6;
 }
 
 /* ─── Separators ─── */

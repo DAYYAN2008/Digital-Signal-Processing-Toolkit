@@ -46,22 +46,19 @@ public class AudioSignal {
             throw new IllegalArgumentException(
                     "Samples length (" + samples.length + ") must be divisible by channel count (" + channels + ").");
         }
-        this.samples = Arrays.copyOf(samples, samples.length);
+        // Act as a View object: reference the master buffer directly to save memory
+        this.samples = samples;
         this.sampleRate = sampleRate;
         this.channels = channels;
     }
 
     /**
-     * Returns a defensive copy of the sample data.
-     * <p>
-     * For large signals, prefer {@link #getSample(int)} for indexed access
-     * to avoid the cost of copying.
-     * </p>
+     * Returns a reference to the sample data (View pattern).
      *
-     * @return a copy of the interleaved sample array
+     * @return the master interleaved sample array
      */
     public double[] getSamples() {
-        return Arrays.copyOf(samples, samples.length);
+        return samples;
     }
 
     /**
@@ -78,7 +75,7 @@ public class AudioSignal {
             throw new IllegalArgumentException(
                     "Samples length (" + samples.length + ") must be divisible by channel count (" + channels + ").");
         }
-        this.samples = Arrays.copyOf(samples, samples.length);
+        this.samples = samples;
     }
 
     /**
@@ -253,13 +250,17 @@ public class AudioSignal {
             throw new IllegalArgumentException("Filter must not be null.");
         }
 
-        filter.reset();
+        double[][] processedChannels = new double[channels][getFrameCount()];
 
-        double[] filteredSamples = new double[samples.length];
-        for (int i = 0; i < samples.length; i++) {
-            filteredSamples[i] = filter.processSample(samples[i]);
+        for (int ch = 0; ch < channels; ch++) {
+            filter.reset();
+            double[] channelData = AudioIO.getChannel(this, ch);
+            for (int i = 0; i < getFrameCount(); i++) {
+                processedChannels[ch][i] = filter.processSample(channelData[i]);
+            }
         }
 
+        double[] filteredSamples = AudioIO.interleaveChannels(processedChannels);
         return new AudioSignal(filteredSamples, this.sampleRate, this.channels);
     }
 

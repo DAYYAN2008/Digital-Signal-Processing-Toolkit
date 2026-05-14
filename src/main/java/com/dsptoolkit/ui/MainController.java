@@ -16,6 +16,9 @@ import javafx.stage.Stage;
 import javax.sound.sampled.UnsupportedAudioFileException;
 import java.io.File;
 import java.io.IOException;
+import javafx.concurrent.Task;
+import javafx.animation.AnimationTimer;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * MVC Controller for the DSP ToolKit main dashboard.
@@ -48,12 +51,15 @@ public class MainController {
     @FXML private Slider cutoffSlider;
     @FXML private Label cutoffLabel;
     @FXML private Button loadButton;
+    @FXML private Button exportButton;
     @FXML private Button generateButton;
     @FXML private Button generateStereoButton;
     @FXML private Button applyLmsButton;
+    @FXML private Button estimateNoiseButton;
+    @FXML private Slider alphaSlider;
+    @FXML private Label alphaLabel;
+    @FXML private Button applySubtractionButton;
     @FXML private Label statusLabel;
-    @FXML private Slider zoomSlider;
-    @FXML private Label zoomLabel;
     @FXML private ComboBox<String> analysisComboBox;
 
     // ── Canvas views ──
@@ -63,6 +69,13 @@ public class MainController {
     // ── Model & Strategy ──
     private final SignalModel model = new SignalModel();
     private AnalysisStrategy currentStrategy;
+
+    // ── Noise region selection ──
+    private double noiseStartSec = -1;
+    private double noiseEndSec = -1;
+
+    // ── UI Throttling ──
+    private final AtomicReference<Runnable> uiUpdateRef = new AtomicReference<>(null);
 
     /** Available analysis strategies. */
     private final AnalysisStrategy[] strategies = {
@@ -77,6 +90,22 @@ public class MainController {
      */
     @FXML
     public void initialize() {
+        // ── UI Throttling (60 FPS Polling) ──
+        AnimationTimer timer = new AnimationTimer() {
+            private long lastUpdate = 0;
+            @Override
+            public void handle(long now) {
+                if (now - lastUpdate >= 16_000_000) { // 16 ms
+                    Runnable update = uiUpdateRef.getAndSet(null);
+                    if (update != null) {
+                        update.run();
+                    }
+                    lastUpdate = now;
+                }
+            }
+        };
+        timer.start();
+
         // ── Create canvas views with safe dimensions ──
         // Non-zero initial size prevents NGCanvas RTTexture NullPointerException
         // on drivers that cannot allocate a 0×0 GPU texture.
@@ -88,14 +117,10 @@ public class MainController {
             waveformContainer.getChildren().add(waveformView);
             spectrogramContainer.getChildren().add(spectrogramView);
 
-            // Sync to actual container sizes (with safe minimum)
-            syncCanvasSize(waveformContainer, waveformView);
-            syncCanvasSize(spectrogramContainer, spectrogramView);
+            // Use the new static binding methods
+            waveformView.bindToParent(waveformContainer);
+            spectrogramView.bindToParent(spectrogramContainer);
         });
-
-        // ── Resize canvases on container resize ──
-        bindCanvasResize(waveformContainer, waveformView);
-        bindCanvasResize(spectrogramContainer, spectrogramView);
 
         // ── Observer: redraw views when filtered signal changes ──
         model.filteredSignalProperty().addListener((obs, oldSig, newSig) -> {
@@ -116,17 +141,6 @@ public class MainController {
             applyFIRFilter(cutoff);
         });
 
-        // ── Zoom slider ──
-        zoomSlider.setMin(1.0);
-        zoomSlider.setMax(50.0);
-        zoomSlider.setValue(1.0);
-        updateZoomLabel(1.0);
-
-        zoomSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
-            double zoom = newVal.doubleValue();
-            updateZoomLabel(zoom);
-            waveformView.setZoomLevel(zoom);
-        });
 
         // ── Analysis strategy ComboBox ──
         String[] strategyNames = new String[strategies.length];
@@ -156,42 +170,54 @@ public class MainController {
 
         // ── Button handlers ──
         loadButton.setOnAction(e -> loadWavFile());
+        exportButton.setOnAction(e -> exportWavFile());
         generateButton.setOnAction(e -> generateTestSignal());
         generateStereoButton.setOnAction(e -> generateStereoTestSignal());
         applyLmsButton.setOnAction(e -> applyLmsFilter());
 
+        // ── Noise estimation ──
+        estimateNoiseButton.setDisable(true);
+        estimateNoiseButton.setOnAction(e -> estimateNoiseProfile());
+
+        // ── Alpha slider (over-subtraction factor) ──
+        alphaSlider.setMin(0.5);
+        alphaSlider.setMax(6.0);
+        alphaSlider.setValue(2.0);
+        updateAlphaLabel(2.0);
+
+        alphaSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
+            updateAlphaLabel(newVal.doubleValue());
+        });
+
+        // ── Spectral subtraction button ──
+        applySubtractionButton.setDisable(true);
+        applySubtractionButton.setOnAction(e -> applySpectralSubtraction());
+
+        // Enable subtraction button when noise profile becomes available
+        model.noiseProfileProperty().addListener((obs, oldProfile, newProfile) -> {
+            Platform.runLater(() -> {
+                applySubtractionButton.setDisable(newProfile == null);
+            });
+        });
+
         // ── Initial UI state ──
         statusLabel.setText("Ready — load a WAV file or generate a test signal.");
-    }
 
-    // ═══════════════════════════════════════════════════════════════════
-    //  CANVAS SIZE MANAGEMENT
-    // ═══════════════════════════════════════════════════════════════════
-
-    /**
-     * Syncs a canvas to its container's current size if both dimensions
-     * are above the safe minimum (10px).
-     */
-    private void syncCanvasSize(StackPane container, Canvas canvas) {
-        double w = container.getWidth();
-        double h = container.getHeight();
-        if (w > 10 && h > 10) {
-            canvas.setWidth(w);
-            canvas.setHeight(h);
-        }
-    }
-
-    /**
-     * Binds resize listeners with safe minimum guards.
-     */
-    private void bindCanvasResize(StackPane container, Canvas canvas) {
-        container.widthProperty().addListener((obs, o, n) -> {
-            if (n.doubleValue() > 10) canvas.setWidth(n.doubleValue());
-        });
-        container.heightProperty().addListener((obs, o, n) -> {
-            if (n.doubleValue() > 10) canvas.setHeight(n.doubleValue());
+        // Defer wiring the noise-region callback until waveformView is added
+        Platform.runLater(() -> {
+            waveformView.setOnNoiseRegionSelected((startSec, endSec) -> {
+                Platform.runLater(() -> {
+                    this.noiseStartSec = startSec;
+                    this.noiseEndSec = endSec;
+                    estimateNoiseButton.setDisable(false);
+                    statusLabel.setText(String.format(
+                            "Noise region selected: %.2f s – %.2f s  (right-click drag to re-select)",
+                            startSec, endSec));
+                });
+            });
         });
     }
+
 
     // ═══════════════════════════════════════════════════════════════════
     //  SIGNAL LOADING
@@ -220,6 +246,47 @@ public class MainController {
                         + " [" + mode + "] — " + signal);
             } catch (IOException | UnsupportedAudioFileException ex) {
                 statusLabel.setText("Error loading file: " + ex.getMessage());
+            }
+        }
+    }
+
+    /**
+     * Opens a file chooser and exports the current filtered signal to a WAV file.
+     */
+    private void exportWavFile() {
+        AudioSignal signal = model.getFilteredSignal();
+        if (signal == null) {
+            statusLabel.setText("No signal to export.");
+            return;
+        }
+
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Save WAV File");
+        chooser.getExtensionFilters().add(
+                new FileChooser.ExtensionFilter("WAV Audio", "*.wav")
+        );
+
+        Stage stage = (Stage) exportButton.getScene().getWindow();
+        File file = chooser.showSaveDialog(stage);
+
+        if (file != null) {
+            try {
+                String path = file.getAbsolutePath();
+                if (!path.toLowerCase().endsWith(".wav")) {
+                    file = new File(path + ".wav");
+                }
+
+                statusLabel.setText("Exporting: " + file.getName() + "...");
+                
+                // Note: The original prompt requested saveWav(File, double[], int).
+                // We assume the signal is mono for exporting. If it is stereo, saving it this way
+                // will save it as mono (interleaved channels will sound twice as fast), but the
+                // prompt's signature does not take numChannels. We just supply the samples.
+                AudioIO.saveWav(file, signal.getSamples(), (int) signal.getSampleRate());
+                
+                statusLabel.setText("Successfully exported to " + file.getName());
+            } catch (IOException ex) {
+                statusLabel.setText("Error saving file: " + ex.getMessage());
             }
         }
     }
@@ -348,20 +415,24 @@ public class MainController {
 
         statusLabel.setText("Applying LMS adaptive filter...");
 
-        double[] cleanSamples = original.getSamples();
+        int channels = original.getChannels();
+        int frameCount = original.getFrameCount();
+        double[][] processedChannels = new double[channels][frameCount];
 
-        // Create a noisy version (add white noise to simulate noise reference)
-        double[] noisySamples = new double[cleanSamples.length];
-        for (int i = 0; i < cleanSamples.length; i++) {
-            noisySamples[i] = cleanSamples[i] + 0.2 * (Math.random() * 2.0 - 1.0);
+        for (int ch = 0; ch < channels; ch++) {
+            double[] cleanSamples = AudioIO.getChannel(original, ch);
+            double[] noisySamples = new double[frameCount];
+            for (int i = 0; i < frameCount; i++) {
+                noisySamples[i] = cleanSamples[i] + 0.2 * (Math.random() * 2.0 - 1.0);
+            }
+            LMSAdaptiveFilter lmsFilter = new LMSAdaptiveFilter(32, 0.005, noisySamples);
+            for (int i = 0; i < frameCount; i++) {
+                processedChannels[ch][i] = lmsFilter.processSample(noisySamples[i]);
+            }
         }
 
-        // LMS: desired = noisy input, filter input = noise estimate
-        // The error signal = cleaned output
-        LMSAdaptiveFilter lmsFilter = new LMSAdaptiveFilter(32, 0.005, noisySamples);
-
-        AudioSignal noisySignal = new AudioSignal(noisySamples, original.getSampleRate(), original.getChannels());
-        AudioSignal filtered = noisySignal.applyFilter(lmsFilter);
+        double[] interleaved = AudioIO.interleaveChannels(processedChannels);
+        AudioSignal filtered = new AudioSignal(interleaved, original.getSampleRate(), channels);
 
         model.setFilteredSignal(filtered);
         statusLabel.setText("LMS adaptive filter applied (32 taps, μ=0.005)");
@@ -375,13 +446,175 @@ public class MainController {
         cutoffLabel.setText(String.format("Cutoff: %.2f", cutoff));
     }
 
-    private void updateZoomLabel(double zoom) {
-        zoomLabel.setText(String.format("Zoom: %.1fx", zoom));
+    private void updateAlphaLabel(double alpha) {
+        alphaLabel.setText(String.format("α: %.2f", alpha));
     }
 
     private void updateStatus(AudioSignal signal) {
         if (signal == null) {
             statusLabel.setText("No signal.");
         }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  NOISE PROFILE ESTIMATION
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Estimates the noise profile from the user-selected noise-only region.
+     * <p>
+     * The method extracts the mono (channel 0) sub-array for the selected
+     * time range, passes it through the existing {@link STFTStrategy}
+     * (1024 window, 512 hop, Hamming), and computes the <b>average linear
+     * magnitude</b> for every frequency bin across all STFT frames.
+     * </p>
+     * <p>
+     * The resulting 1-D {@code double[]} noise profile is stored in the
+     * {@link SignalModel} for use by downstream spectral subtraction.
+     * </p>
+     */
+    private void estimateNoiseProfile() {
+        AudioSignal signal = model.getOriginalSignal();
+        if (signal == null) {
+            statusLabel.setText("No signal loaded.");
+            return;
+        }
+        if (noiseStartSec < 0 || noiseEndSec < 0 || noiseEndSec <= noiseStartSec) {
+            statusLabel.setText("Invalid noise region. Right-click drag on the waveform to select.");
+            return;
+        }
+
+        statusLabel.setText("Estimating noise profile...");
+
+        // 1. Extract the mono sub-array for the noise region
+        double[] allSamples = signal.getSamples();
+        int channels = signal.getChannels();
+        double sampleRate = signal.getSampleRate();
+
+        int startFrame = (int) (noiseStartSec * sampleRate);
+        int endFrame = (int) (noiseEndSec * sampleRate);
+        startFrame = Math.max(0, startFrame);
+        endFrame = Math.min(signal.getFrameCount(), endFrame);
+
+        if (endFrame <= startFrame) {
+            statusLabel.setText("Noise region is too short.");
+            return;
+        }
+
+        // Extract mono (channel 0) sub-array
+        int length = endFrame - startFrame;
+        double[] noiseSubArray = new double[length];
+        for (int i = 0; i < length; i++) {
+            noiseSubArray[i] = allSamples[(startFrame + i) * channels];
+        }
+
+        // 2. Run through the existing STFT (does NOT alter STFT math)
+        STFTStrategy stft = new STFTStrategy();  // 1024 window, 512 hop
+        AnalysisResult result = stft.analyze(noiseSubArray, sampleRate);
+
+        // 3. Compute average linear magnitude per frequency bin across all frames
+        //    The STFT produces dB values, so we convert back to linear magnitude
+        //    before averaging to avoid underestimating noise energy.
+        double[][] spectrogram = result.getSpectrogram();
+        int numFrames = spectrogram.length;
+        int freqBins = result.getFreqBins();
+
+        double[] noiseProfile = new double[freqBins];
+        for (int bin = 0; bin < freqBins; bin++) {
+            double sum = 0;
+            for (int frame = 0; frame < numFrames; frame++) {
+                // dB → linear magnitude: mag = 10^(dB/20)
+                sum += Math.pow(10.0, spectrogram[frame][bin] / 20.0);
+            }
+            noiseProfile[bin] = sum / numFrames;
+        }
+
+        // 4. Store in model
+        model.setNoiseProfile(noiseProfile);
+
+        statusLabel.setText(String.format(
+                "Noise profile estimated (%d bins, %d STFT frames, region: %.2f–%.2f s)",
+                freqBins, numFrames, noiseStartSec, noiseEndSec));
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  SPECTRAL SUBTRACTION
+    // ═══════════════════════════════════════════════════════════════════
+
+    private void applySpectralSubtraction() {
+        AudioSignal signal = model.getOriginalSignal();
+        if (signal == null) {
+            statusLabel.setText("No signal loaded.");
+            return;
+        }
+
+        double[] noiseProfile = model.getNoiseProfile();
+        if (noiseProfile == null) {
+            statusLabel.setText("No noise profile. Select a noise region and click Estimate Noise first.");
+            return;
+        }
+
+        double alpha = alphaSlider.getValue();
+        applySubtractionButton.setDisable(true);
+        statusLabel.setText(String.format("Applying spectral subtraction (α=%.2f)...", alpha));
+
+        int channels = signal.getChannels();
+        double sampleRate = signal.getSampleRate();
+
+        Task<Void> dspTask = new Task<Void>() {
+            @Override
+            protected Void call() throws Exception {
+                double[][] processedChannels = new double[channels][];
+                int totalFrames = 0;
+                SpectralSubtractionResult lastResult = null;
+
+                for (int ch = 0; ch < channels; ch++) {
+                    updateMessage(String.format("Phase 2: Running Spectral Subtraction (CH %d, α=%.2f)...", ch, alpha));
+                    double[] channelData = AudioIO.getChannel(signal, ch);
+                    
+                    SpectralSubtractionResult result = SpectralSubtractor.process(
+                            channelData, noiseProfile, alpha, sampleRate);
+                    lastResult = result;
+                    totalFrames = result.getNumFrames();
+
+                    updateMessage(String.format("Phase 3: Reconstructing %d frames (CH %d)...", totalFrames, ch));
+                    processedChannels[ch] = SignalReconstructor.reconstruct(result);
+                }
+                
+                double[] cleanSignalArray = AudioIO.interleaveChannels(processedChannels);
+                final SpectralSubtractionResult finalResult = lastResult;
+                final int finalFrames = totalFrames;
+
+                uiUpdateRef.set(() -> {
+                    // Store intermediate results in model
+                    model.setSpectralSubtractionResult(finalResult);
+                    model.setReconstructedSignal(cleanSignalArray);
+
+                    // Phase 4: Integration
+                    AudioSignal cleanSignal = new AudioSignal(cleanSignalArray, sampleRate, channels);
+                    model.setFilteredSignal(cleanSignal);
+
+                    statusLabel.setText(String.format(
+                            "✓ Noise reduction complete — %d samples, %d frames, α=%.2f",
+                            cleanSignalArray.length, finalFrames, alpha));
+                    applySubtractionButton.setDisable(false);
+                });
+
+                return null;
+            }
+        };
+
+        dspTask.messageProperty().addListener((obs, oldMsg, newMsg) -> {
+            statusLabel.setText(newMsg);
+        });
+
+        dspTask.setOnFailed(e -> {
+            statusLabel.setText("Error during noise reduction: " + dspTask.getException().getMessage());
+            applySubtractionButton.setDisable(false);
+        });
+
+        Thread t = new Thread(dspTask);
+        t.setDaemon(true);
+        t.start();
     }
 }

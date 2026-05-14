@@ -6,6 +6,8 @@ import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.image.Image;
 import javafx.stage.Stage;
+import javafx.stage.Screen;
+import javafx.geometry.Rectangle2D;
 
 import java.io.IOException;
 import java.net.URL;
@@ -38,6 +40,12 @@ public class App extends Application {
         stage.setTitle("DSP ToolKit — Signal Analysis Dashboard");
         stage.setMinWidth(900);
         stage.setMinHeight(600);
+
+        // Fail-safe: prevent OS window from stretching beyond screen bounds
+        Rectangle2D bounds = Screen.getPrimary().getVisualBounds();
+        stage.setMaxWidth(bounds.getWidth());
+        stage.setMaxHeight(bounds.getHeight());
+
         stage.show();
     }
 

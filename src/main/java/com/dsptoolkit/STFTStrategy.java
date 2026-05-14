@@ -50,9 +50,9 @@ public class STFTStrategy implements AnalysisStrategy {
      * @throws IllegalArgumentException if windowSize is not a power of two or hopSize ≤ 0
      */
     public STFTStrategy(int windowSize, int hopSize) {
-        if (windowSize < 64 || (windowSize & (windowSize - 1)) != 0) {
+        if (windowSize < 64) {
             throw new IllegalArgumentException(
-                    "Window size must be a power of two ≥ 64. Got: " + windowSize);
+                    "Window size must be ≥ 64. Got: " + windowSize);
         }
         if (hopSize <= 0) {
             throw new IllegalArgumentException(
@@ -96,7 +96,8 @@ public class STFTStrategy implements AnalysisStrategy {
 
         // Number of time frames and frequency bins
         int numFrames = Math.max(1, (samples.length - windowSize) / hopSize + 1);
-        int freqBins = windowSize / 2;
+        int paddedSize = FFT.nextPowerOfTwo(windowSize);
+        int freqBins = paddedSize / 2;
 
         double[][] spectrogramDb = new double[numFrames][freqBins];
         double globalMax = -Double.MAX_VALUE;

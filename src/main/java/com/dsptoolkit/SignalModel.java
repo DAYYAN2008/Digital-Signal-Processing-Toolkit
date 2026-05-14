@@ -25,6 +25,7 @@ public class SignalModel {
 
     private final ObjectProperty<AudioSignal> originalSignal = new SimpleObjectProperty<>(this, "originalSignal");
     private final ObjectProperty<AudioSignal> filteredSignal = new SimpleObjectProperty<>(this, "filteredSignal");
+    private final ObjectProperty<double[]> noiseProfile = new SimpleObjectProperty<>(this, "noiseProfile");
 
     /**
      * Returns the original (unfiltered) signal property.
@@ -66,5 +67,88 @@ public class SignalModel {
 
     public void setFilteredSignal(AudioSignal signal) {
         filteredSignal.set(signal);
+    }
+
+    /**
+     * Returns the noise profile property. This stores the average
+     * linear magnitude per frequency bin computed from a user-selected
+     * noise-only region of the signal.
+     *
+     * @return the noise profile property
+     */
+    public ObjectProperty<double[]> noiseProfileProperty() {
+        return noiseProfile;
+    }
+
+    public double[] getNoiseProfile() {
+        return noiseProfile.get();
+    }
+
+    /**
+     * Sets the noise profile (average linear magnitude per frequency bin).
+     *
+     * @param profile the noise magnitude profile, or {@code null} to clear
+     */
+    public void setNoiseProfile(double[] profile) {
+        noiseProfile.set(profile);
+    }
+
+    // ── Spectral Subtraction Result ──
+
+    private final ObjectProperty<SpectralSubtractionResult> spectralSubtractionResult =
+            new SimpleObjectProperty<>(this, "spectralSubtractionResult");
+
+    /**
+     * Returns the spectral subtraction result property.
+     * <p>
+     * Holds the buffer of cleaned frequency-domain frames produced by
+     * {@link SpectralSubtractor#process}. Downstream code (e.g. overlap-add
+     * reconstruction) should listen on this property.
+     * </p>
+     *
+     * @return the spectral subtraction result property
+     */
+    public ObjectProperty<SpectralSubtractionResult> spectralSubtractionResultProperty() {
+        return spectralSubtractionResult;
+    }
+
+    public SpectralSubtractionResult getSpectralSubtractionResult() {
+        return spectralSubtractionResult.get();
+    }
+
+    public void setSpectralSubtractionResult(SpectralSubtractionResult result) {
+        spectralSubtractionResult.set(result);
+    }
+
+    // ── Reconstructed Signal ──
+
+    private final ObjectProperty<double[]> reconstructedSignal =
+            new SimpleObjectProperty<>(this, "reconstructedSignal");
+
+    /**
+     * Returns the reconstructed signal property.
+     * <p>
+     * Holds the final time-domain audio signal produced by IFFT +
+     * overlap-add reconstruction after spectral subtraction. The signal
+     * is normalized to [-1.0, 1.0] PCM bounds.
+     * </p>
+     *
+     * @return the reconstructed signal property
+     */
+    public ObjectProperty<double[]> reconstructedSignalProperty() {
+        return reconstructedSignal;
+    }
+
+    public double[] getReconstructedSignal() {
+        return reconstructedSignal.get();
+    }
+
+    /**
+     * Sets the reconstructed signal (normalized time-domain output).
+     *
+     * @param signal the reconstructed signal, or {@code null} to clear
+     */
+    public void setReconstructedSignal(double[] signal) {
+        reconstructedSignal.set(signal);
     }
 }

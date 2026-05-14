@@ -11,6 +11,7 @@
 <?import javafx.scene.control.Label?>
 <?import javafx.scene.control.Slider?>
 <?import javafx.scene.control.Separator?>
+<?import javafx.scene.control.ScrollPane?>
 <?import javafx.geometry.Insets?>
 
 <BorderPane xmlns:fx="http://javafx.com/fxml"
@@ -30,10 +31,12 @@
             </HBox>
 
             <!-- Controls Bar -->
-            <HBox styleClass="controls-bar" alignment="CENTER_LEFT" spacing="10">
-                <padding><Insets top="8" right="16" bottom="8" left="16"/></padding>
+            <ScrollPane vbarPolicy="NEVER" hbarPolicy="AS_NEEDED" pannable="true" fitToHeight="true" styleClass="controls-scroll-pane">
+                <HBox styleClass="controls-bar" alignment="CENTER_LEFT" spacing="10">
+                    <padding><Insets top="8" right="16" bottom="8" left="16"/></padding>
 
                 <Button fx:id="loadButton" text="📂 Load WAV" styleClass="btn-primary"/>
+                <Button fx:id="exportButton" text="💾 Export WAV" styleClass="btn-primary"/>
                 <Button fx:id="generateButton" text="🎵 Mono Signal" styleClass="btn-secondary"/>
                 <Button fx:id="generateStereoButton" text="🎧 Stereo Signal" styleClass="btn-secondary"/>
 
@@ -50,17 +53,24 @@
 
                 <Separator orientation="VERTICAL" styleClass="toolbar-separator"/>
 
+                <Button fx:id="estimateNoiseButton" text="🔇 Estimate Noise" styleClass="btn-accent"/>
+
+                <Separator orientation="VERTICAL" styleClass="toolbar-separator"/>
+
+                <!-- Spectral Subtraction Controls -->
+                <Label text="α:" styleClass="control-label"/>
+                <Slider fx:id="alphaSlider" prefWidth="100" styleClass="alpha-slider"/>
+                <Label fx:id="alphaLabel" text="α: 2.00" styleClass="control-value" minWidth="70"/>
+                <Button fx:id="applySubtractionButton" text="✂ Subtract" styleClass="btn-denoise"/>
+
+                <Separator orientation="VERTICAL" styleClass="toolbar-separator"/>
+
                 <!-- Analysis Strategy Selector -->
                 <Label text="Analysis:" styleClass="control-label"/>
                 <ComboBox fx:id="analysisComboBox" styleClass="analysis-combo" prefWidth="160"/>
 
-                <Separator orientation="VERTICAL" styleClass="toolbar-separator"/>
-
-                <!-- Zoom Control -->
-                <Label text="Zoom:" styleClass="control-label"/>
-                <Slider fx:id="zoomSlider" prefWidth="100" styleClass="zoom-slider"/>
-                <Label fx:id="zoomLabel" text="Zoom: 1.0x" styleClass="control-value" minWidth="80"/>
-            </HBox>
+                </HBox>
+            </ScrollPane>
         </VBox>
     </top>
 
