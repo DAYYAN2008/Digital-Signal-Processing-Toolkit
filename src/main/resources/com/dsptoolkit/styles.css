@@ -229,8 +229,16 @@
 }
 
 /* ─── Canvas Container ─── */
+/*
+ * The center VBox sits at view-order: 1 (set inline in FXML) so that the
+ * toolbar and status bar (view-order: 0) are always rendered on top of any
+ * canvas overdraw.  -fx-background-color: transparent (also set inline) means
+ * the BorderPane background shows through without an additional paint layer
+ * that could cause bleed artefacts.
+ */
 .canvas-container {
-    -fx-background-color: #0d1117;
+    /* No opaque background here — set transparent inline in FXML */
+    -fx-background-color: transparent;
 }
 
 .canvas-pane {
@@ -239,6 +247,10 @@
     -fx-border-width: 1;
     -fx-border-radius: 6;
     -fx-background-radius: 6;
+    /* Hard-clip so canvas pixels cannot paint outside the StackPane bounds.
+       The matching Rectangle clip is also installed programmatically in
+       MainController.initialize() for belt-and-suspenders isolation. */
+    -fx-clip-to-bounds: true;
 }
 
 /* ─── Status Bar ─── */

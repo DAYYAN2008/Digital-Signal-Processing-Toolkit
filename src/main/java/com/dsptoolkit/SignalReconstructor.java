@@ -10,17 +10,28 @@ package com.dsptoolkit;
  * single output buffer using the overlap-add method.
  * </p>
  *
+ * <h3>Performance design:</h3>
+ * <ul>
+ *   <li>Operates entirely on flat {@code double[]} interleaved arrays —
+ *       <b>zero {@link Complex} objects</b> are created.</li>
+ *   <li>A single scratch buffer is pre-allocated for IFFT work to avoid
+ *       mutating the original cleaned frame data.</li>
+ *   <li>The overlap-add loop performs zero heap allocations.</li>
+ * </ul>
+ *
  * <h3>Overlap-Add algorithm:</h3>
  * <ol>
  *   <li>Allocate an output array of size
  *       {@code (numFrames − 1) × hopSize + windowSize}.</li>
  *   <li>For each frame {@code i}:
  *       <ol type="a">
- *           <li>Compute the IFFT of {@code cleanedFrames[i]} to obtain
- *               1024 real-valued time-domain samples.</li>
+ *           <li>Copy the interleaved frame into a scratch buffer.</li>
+ *           <li>Compute the in-place IFFT via
+ *               {@link FFT#calculateIFFT(double[])}.</li>
  *           <li>Calculate the write offset:
  *               {@code offset = i × hopSize}.</li>
- *           <li><b>Add</b> (not overwrite) the 1024 samples to the output
+ *           <li><b>Add</b> (not overwrite) the real parts (even indices)
+ *               multiplied by the Hann synthesis window to the output
  *               buffer starting at {@code offset}.</li>
  *       </ol>
  *   </li>
@@ -40,7 +51,7 @@ package com.dsptoolkit;
  *
  * @see SpectralSubtractor
  * @see SpectralSubtractionResult
- * @see FFT#calculateIFFT(Complex[])
+ * @see FFT#calculateIFFT(double[])
  */
 public final class SignalReconstructor {
 
@@ -55,7 +66,8 @@ public final class SignalReconstructor {
      * via IFFT + Overlap-Add.
      *
      * @param result the spectral subtraction result containing the cleaned
-     *               {@code Complex[][]} frame buffer and processing metadata
+     *               interleaved {@code double[][]} frame buffer and processing
+     *               metadata
      * @return a normalized {@code double[]} time-domain signal in [-1.0, 1.0]
      * @throws IllegalArgumentException if result is null or contains no frames
      */
@@ -64,7 +76,7 @@ public final class SignalReconstructor {
             throw new IllegalArgumentException("SpectralSubtractionResult must not be null.");
         }
 
-        Complex[][] cleanedFrames = result.getCleanedFrames();
+        double[][] cleanedFrames = result.getCleanedFrames();
         int numFrames = result.getNumFrames();
         int windowSize = result.getWindowSize();
         int hopSize = result.getHopSize();
@@ -78,24 +90,29 @@ public final class SignalReconstructor {
         int totalSamples = (numFrames - 1) * hopSize + windowSize;
         double[] reconstructedSignal = new double[totalSamples];
 
-        // ── Pre-compute Hann synthesis window ──
+        // ── Pre-compute Hann synthesis window (allocated once) ──
         double[] synthesisWindow = hannWindow(windowSize);
 
-        // ── Step 2: IFFT + Overlap-Add loop ──
+        // ── Pre-allocate scratch buffer for IFFT (reused every frame) ──
+        int interleavedLen = windowSize * 2;
+        double[] scratch = new double[interleavedLen];
+
+        // ── Step 2: IFFT + Overlap-Add loop (zero allocation) ──
         for (int frame = 0; frame < numFrames; frame++) {
-            // IFFT: recover time-domain samples from cleaned spectrum
-            Complex[] timeDomain = FFT.calculateIFFT(cleanedFrames[frame]);
+            // Copy frame data to scratch (avoid mutating the original)
+            System.arraycopy(cleanedFrames[frame], 0, scratch, 0, interleavedLen);
+
+            // In-place IFFT
+            FFT.calculateIFFT(scratch);
 
             // Calculate write offset
             int offset = frame * hopSize;
 
             // ADD (not overwrite) to the output buffer using WOLA
-            for (int i = 0; i < windowSize; i++) {
-                int idx = offset + i;
-                if (idx < totalSamples) {
-                    // Extract Real part and apply synthesis window
-                    reconstructedSignal[idx] += timeDomain[i].getReal() * synthesisWindow[i];
-                }
+            // Real parts are at even indices in the interleaved scratch
+            int limit = Math.min(windowSize, totalSamples - offset);
+            for (int i = 0; i < limit; i++) {
+                reconstructedSignal[offset + i] += scratch[2 * i] * synthesisWindow[i];
             }
         }
 

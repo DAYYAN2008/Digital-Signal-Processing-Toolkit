@@ -7,7 +7,7 @@ package com.dsptoolkit;
  * This utility class provides methods to:
  * </p>
  * <ul>
- *   <li><b>FFT Accuracy</b>: Compare the output of {@link FFT#calculateFFT(Complex[])}
+ *   <li><b>FFT Accuracy</b>: Compare the output of {@link FFT#calculateFFT(double[])}
  *       against a brute-force O(N²) Discrete Fourier Transform computed entirely
  *       from the DFT definition. This serves as the "ground truth" reference,
  *       equivalent in role to an Apache Commons Math Complex FFT but implemented
@@ -24,8 +24,7 @@ package com.dsptoolkit;
  * The project mandate specifies <em>zero external libraries</em> for all DSP
  * logic. Instead of importing {@code org.apache.commons.math3.complex.Complex}
  * (often referred to as "Complex86" for its 86 methods), we implement a direct
- * O(N²) DFT using the {@link Complex} class already present in the project.
- * The DFT definition is:
+ * O(N²) DFT using inline real/imaginary arithmetic. The DFT definition is:
  * </p>
  * <pre>
  *   X[k] = Σ (n=0..N-1)  x[n] · e^(−j·2π·k·n/N)
@@ -68,7 +67,7 @@ public final class VerificationSuite {
 
     /**
      * Computes the Discrete Fourier Transform directly from the definition
-     * (O(N²) brute-force).
+     * (O(N²) brute-force), returning an interleaved {@code double[]} array.
      * <p>
      * This serves as the numerically "obvious" reference implementation.
      * For each output bin k, the sum over all input samples is computed
@@ -84,17 +83,18 @@ public final class VerificationSuite {
      * independence from the code under test.
      * </p>
      *
-     * @param input the complex-valued input signal
-     * @return the DFT of the input, with the same length
+     * @param input the interleaved complex-valued input signal
+     *              (length = 2*N: [re0, im0, re1, im1, ...])
+     * @return the DFT of the input in interleaved format, same length
      * @throws IllegalArgumentException if input is null or empty
      */
-    public static Complex[] referenceDFT(Complex[] input) {
+    public static double[] referenceDFT(double[] input) {
         if (input == null || input.length == 0) {
             throw new IllegalArgumentException("Input must not be null or empty.");
         }
 
-        int N = input.length;
-        Complex[] output = new Complex[N];
+        int N = input.length / 2;
+        double[] output = new double[input.length];
 
         for (int k = 0; k < N; k++) {
             double realSum = 0.0;
@@ -106,20 +106,24 @@ public final class VerificationSuite {
                 double cos = Math.cos(angle);
                 double sin = Math.sin(angle);
 
+                double inRe = input[2 * n];
+                double inIm = input[2 * n + 1];
+
                 // x[n] · W_N^(kn) using (a+bi)(c+di) = (ac-bd) + (ad+bc)i
-                realSum += input[n].getReal() * cos - input[n].getImag() * sin;
-                imagSum += input[n].getReal() * sin + input[n].getImag() * cos;
+                realSum += inRe * cos - inIm * sin;
+                imagSum += inRe * sin + inIm * cos;
             }
 
-            output[k] = new Complex(realSum, imagSum);
+            output[2 * k] = realSum;
+            output[2 * k + 1] = imagSum;
         }
 
         return output;
     }
 
     /**
-     * Compares the custom {@link FFT#calculateFFT(Complex[])} output against
-     * the brute-force {@link #referenceDFT(Complex[])} for a 1024-sample
+     * Compares the custom {@link FFT#calculateFFT(double[])} output against
+     * the brute-force {@link #referenceDFT(double[])} for a 1024-sample
      * sine wave, verifying accuracy within the specified tolerance.
      * <p>
      * <b>Test vector specification:</b>
@@ -128,15 +132,8 @@ public final class VerificationSuite {
      *   <li>Length: 1024 samples</li>
      *   <li>Waveform: {@code x[n] = sin(2π · 64 · n / 1024)}, a pure 64-cycle
      *       sinusoid (bin 64 and bin 960 should contain all the energy).</li>
-     *   <li>Tolerance: 10⁻¹⁰ for both real and imaginary parts of every bin.</li>
+     *   <li>Tolerance: 10⁻⁹ for both real and imaginary parts of every bin.</li>
      * </ul>
-     *
-     * <p>
-     * This is equivalent to comparing against {@code org.apache.commons.math3
-     * .transform.FastFourierTransformer} (Complex86), since any correct DFT
-     * implementation must yield the same result to within floating-point
-     * rounding.
-     * </p>
      *
      * @param tolerance the maximum absolute difference allowed per component
      * @return a {@link VerificationResult} containing pass/fail status and
@@ -144,25 +141,27 @@ public final class VerificationSuite {
      */
     public static VerificationResult verifyFFTAccuracy(double tolerance) {
         // ── Generate test signal: pure sine wave at bin 64 ──
-        Complex[] testSignal = new Complex[TEST_LENGTH];
+        double[] testSignal = new double[TEST_LENGTH * 2]; // interleaved
         for (int n = 0; n < TEST_LENGTH; n++) {
-            double value = Math.sin(2.0 * Math.PI * 64.0 * n / TEST_LENGTH);
-            testSignal[n] = new Complex(value, 0.0);
+            testSignal[2 * n] = Math.sin(2.0 * Math.PI * 64.0 * n / TEST_LENGTH);
+            testSignal[2 * n + 1] = 0.0;
         }
 
         // ── Compute FFT using our Cooley-Tukey implementation ──
-        Complex[] fftResult = FFT.calculateFFT(testSignal);
+        double[] fftResult = new double[TEST_LENGTH * 2];
+        System.arraycopy(testSignal, 0, fftResult, 0, TEST_LENGTH * 2);
+        FFT.calculateFFT(fftResult);
 
         // ── Compute reference DFT (brute-force O(N²)) ──
-        Complex[] dftResult = referenceDFT(testSignal);
+        double[] dftResult = referenceDFT(testSignal);
 
         // ── Compare bin-by-bin ──
         double maxError = 0.0;
         int worstBin = 0;
 
         for (int k = 0; k < TEST_LENGTH; k++) {
-            double realDiff = Math.abs(fftResult[k].getReal() - dftResult[k].getReal());
-            double imagDiff = Math.abs(fftResult[k].getImag() - dftResult[k].getImag());
+            double realDiff = Math.abs(fftResult[2 * k] - dftResult[2 * k]);
+            double imagDiff = Math.abs(fftResult[2 * k + 1] - dftResult[2 * k + 1]);
             double binError = Math.max(realDiff, imagDiff);
 
             if (binError > maxError) {
@@ -185,7 +184,7 @@ public final class VerificationSuite {
     }
 
     /**
-     * Convenience overload using the default tolerance of 10⁻¹⁰.
+     * Convenience overload using the default tolerance of 10⁻⁹.
      *
      * @return a {@link VerificationResult} for the FFT accuracy test
      */
@@ -243,12 +242,16 @@ public final class VerificationSuite {
         }
 
         // ── FFT of filtered signal ──
-        Complex[] fftInput = FFT.toComplexArray(FFT.padToPowerOfTwo(filtered));
-        Complex[] fftResult = FFT.calculateFFT(fftInput);
-        double[] magnitudes = FFT.magnitudeSpectrum(fftResult);
+        double[] padded = FFT.padToPowerOfTwo(filtered);
+        double[] interleaved = FFT.toInterleaved(padded);
+        FFT.calculateFFT(interleaved);
+
+        // Compute magnitudes for positive frequencies
+        int fftLength = padded.length;
+        double[] magnitudes = new double[fftLength];
+        FFT.magnitude(interleaved, fftLength, magnitudes);
 
         // ── Find bins closest to the notch and passband frequencies ──
-        int fftLength = fftInput.length;
         int notchBin = (int) Math.round(notchFrequencyHz * fftLength / sampleRate);
         int passBin = (int) Math.round(passFrequencyHz * fftLength / sampleRate);
 

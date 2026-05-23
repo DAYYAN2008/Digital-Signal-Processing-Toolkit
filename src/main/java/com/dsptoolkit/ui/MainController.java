@@ -2,6 +2,7 @@ package com.dsptoolkit.ui;
 
 import com.dsptoolkit.*;
 import javafx.application.Platform;
+import javafx.beans.value.ChangeListener;
 import javafx.collections.FXCollections;
 import javafx.fxml.FXML;
 import javafx.scene.canvas.Canvas;
@@ -9,9 +10,14 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.Slider;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Pane;
 import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+import javafx.scene.shape.Rectangle;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 
 import javax.sound.sampled.UnsupportedAudioFileException;
 import java.io.File;
@@ -61,6 +67,10 @@ public class MainController {
     @FXML private Button applySubtractionButton;
     @FXML private Label statusLabel;
     @FXML private ComboBox<String> analysisComboBox;
+
+    // ── FXML-injected layout anchors (for stage-width binding) ──
+    @FXML private VBox toolbarPane;
+    @FXML private HBox statusBarPane;
 
     // ── Canvas views ──
     private WaveformView waveformView;
@@ -117,9 +127,29 @@ public class MainController {
             waveformContainer.getChildren().add(waveformView);
             spectrogramContainer.getChildren().add(spectrogramView);
 
-            // Use the new static binding methods
+            // Bind canvas dimensions to their containers — WaveformView only
+            // responds to its own internal coordinate changes from here on.
             waveformView.bindToParent(waveformContainer);
             spectrogramView.bindToParent(spectrogramContainer);
+
+            // ── Clipping: prevent waveform bits from escaping center region ──
+            // A live-updating Rectangle clip is attached to waveformContainer so
+            // that canvas rendering is strictly confined to the StackPane bounds.
+            Rectangle waveformClip = new Rectangle();
+            waveformClip.widthProperty().bind(waveformContainer.widthProperty());
+            waveformClip.heightProperty().bind(waveformContainer.heightProperty());
+            waveformContainer.setClip(waveformClip);
+
+            // Same isolation for the spectrogram container.
+            Rectangle spectrogramClip = new Rectangle();
+            spectrogramClip.widthProperty().bind(spectrogramContainer.widthProperty());
+            spectrogramClip.heightProperty().bind(spectrogramContainer.heightProperty());
+            spectrogramContainer.setClip(spectrogramClip);
+
+            // ── Stage-width binding: toolbar and status bar track the window ──
+            // This is done here (after scene attachment) so we can walk up to the
+            // Stage.  WaveformView is NOT involved in this resize chain.
+            bindRegionWidthsToStage();
         });
 
         // ── Observer: redraw views when filtered signal changes ──
@@ -138,7 +168,9 @@ public class MainController {
         cutoffSlider.valueProperty().addListener((obs, oldVal, newVal) -> {
             double cutoff = newVal.doubleValue();
             updateCutoffLabel(cutoff);
-            applyFIRFilter(cutoff);
+            // Post to uiUpdateRef so rapid slider drags are coalesced by the
+            // AnimationTimer (at most one filter rebuild per 16 ms frame).
+            uiUpdateRef.set(() -> applyFIRFilter(cutoff));
         });
 
 
@@ -399,11 +431,12 @@ public class MainController {
     }
 
     /**
-     * Applies an LMS adaptive filter for noise reduction.
+     * Applies an LMS adaptive filter for noise reduction on a background thread.
      * <p>
-     * Uses the original signal as the desired reference and creates a
-     * noisy version as input. The LMS filter adapts to cancel the noise,
-     * producing a cleaned output.
+     * The DSP work runs on a daemon {@link Thread} so the JavaFX Application
+     * Thread (and therefore the UI) is never blocked. The resulting signal is
+     * posted back via {@link #uiUpdateRef} and picked up by the AnimationTimer —
+     * the same pattern used by {@link #applySpectralSubtraction()}.
      * </p>
      */
     private void applyLmsFilter() {
@@ -413,29 +446,52 @@ public class MainController {
             return;
         }
 
+        applyLmsButton.setDisable(true);
         statusLabel.setText("Applying LMS adaptive filter...");
 
-        int channels = original.getChannels();
-        int frameCount = original.getFrameCount();
-        double[][] processedChannels = new double[channels][frameCount];
+        Task<Void> lmsTask = new Task<Void>() {
+            @Override
+            protected Void call() {
+                int channels   = original.getChannels();
+                int frameCount = original.getFrameCount();
+                double[][] processedChannels = new double[channels][frameCount];
 
-        for (int ch = 0; ch < channels; ch++) {
-            double[] cleanSamples = AudioIO.getChannel(original, ch);
-            double[] noisySamples = new double[frameCount];
-            for (int i = 0; i < frameCount; i++) {
-                noisySamples[i] = cleanSamples[i] + 0.2 * (Math.random() * 2.0 - 1.0);
+                for (int ch = 0; ch < channels; ch++) {
+                    double[] cleanSamples = AudioIO.getChannel(original, ch);
+                    double[] noisySamples = new double[frameCount];
+                    for (int i = 0; i < frameCount; i++) {
+                        noisySamples[i] = cleanSamples[i] + 0.2 * (Math.random() * 2.0 - 1.0);
+                    }
+                    LMSAdaptiveFilter lmsFilter =
+                            new LMSAdaptiveFilter(32, 0.005, noisySamples);
+                    for (int i = 0; i < frameCount; i++) {
+                        processedChannels[ch][i] = lmsFilter.processSample(noisySamples[i]);
+                    }
+                }
+
+                double[] interleaved = AudioIO.interleaveChannels(processedChannels);
+                AudioSignal filtered  =
+                        new AudioSignal(interleaved, original.getSampleRate(), channels);
+
+                // Post result back to the JavaFX thread via the AnimationTimer bucket.
+                // This guarantees the UI update is coalesced and never blocks rendering.
+                uiUpdateRef.set(() -> {
+                    model.setFilteredSignal(filtered);
+                    statusLabel.setText("LMS adaptive filter applied (32 taps, \u03bc=0.005)");
+                    applyLmsButton.setDisable(false);
+                });
+                return null;
             }
-            LMSAdaptiveFilter lmsFilter = new LMSAdaptiveFilter(32, 0.005, noisySamples);
-            for (int i = 0; i < frameCount; i++) {
-                processedChannels[ch][i] = lmsFilter.processSample(noisySamples[i]);
-            }
-        }
+        };
 
-        double[] interleaved = AudioIO.interleaveChannels(processedChannels);
-        AudioSignal filtered = new AudioSignal(interleaved, original.getSampleRate(), channels);
+        lmsTask.setOnFailed(e -> {
+            statusLabel.setText("LMS error: " + lmsTask.getException().getMessage());
+            applyLmsButton.setDisable(false);
+        });
 
-        model.setFilteredSignal(filtered);
-        statusLabel.setText("LMS adaptive filter applied (32 taps, μ=0.005)");
+        Thread t = new Thread(lmsTask);
+        t.setDaemon(true);
+        t.start();
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -616,5 +672,50 @@ public class MainController {
         Thread t = new Thread(dspTask);
         t.setDaemon(true);
         t.start();
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  LAYOUT ISOLATION — stage-width binding
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Binds the prefWidth of the toolbar {@link VBox} and the status-bar
+     * {@link HBox} to the {@link Stage} width so they always fill the full
+     * window regardless of what the center canvas is doing.
+     *
+     * <p>This is the <em>only</em> place that listens to window-resize events.
+     * {@link WaveformView} and {@link SpectrogramView} only respond to changes
+     * in their own container's coordinate space.</p>
+     *
+     * <p>The method is called inside the deferred {@code Platform.runLater}
+     * block so that {@code waveformContainer.getScene()} is guaranteed
+     * non-null by the time we walk up to the {@link Stage}.</p>
+     */
+    private void bindRegionWidthsToStage() {
+        // Walk the scene graph: node → Scene → Window (Stage)
+        javafx.scene.Scene scene = waveformContainer.getScene();
+        if (scene == null) return;
+
+        Window window = scene.getWindow();
+        if (window instanceof Stage) {
+            Stage stage = (Stage) window;
+            // Bind toolbar and status bar prefWidth directly to the stage width
+            // (minWidth/maxWidth are set to -Infinity in FXML so they do not
+            // participate in the BorderPane's preferred-width negotiation).
+            toolbarPane.prefWidthProperty().bind(stage.widthProperty());
+            statusBarPane.prefWidthProperty().bind(stage.widthProperty());
+        } else {
+            // Fallback: listen for the window to become a Stage after show()
+            ChangeListener<Window>[] holder = new ChangeListener[1];
+            holder[0] = (obs, oldWindow, newWindow) -> {
+                if (newWindow instanceof Stage) {
+                    Stage stage = (Stage) newWindow;
+                    toolbarPane.prefWidthProperty().bind(stage.widthProperty());
+                    statusBarPane.prefWidthProperty().bind(stage.widthProperty());
+                    scene.windowProperty().removeListener(holder[0]);
+                }
+            };
+            scene.windowProperty().addListener(holder[0]);
+        }
     }
 }

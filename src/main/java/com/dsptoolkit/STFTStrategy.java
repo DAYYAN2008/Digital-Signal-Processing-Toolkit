@@ -10,15 +10,27 @@ package com.dsptoolkit;
  * content evolves over time.
  * </p>
  *
+ * <h3>Performance design:</h3>
+ * <ul>
+ *   <li>A single {@code double[windowSize * 2]} interleaved scratch buffer is
+ *       pre-allocated and reused for every STFT frame — <b>zero heap
+ *       allocation inside the frame loop</b>.</li>
+ *   <li>Windowing and real→interleaved conversion happen in a single
+ *       fused pass (no intermediate {@code double[]} segment or
+ *       {@code Complex[]} array).</li>
+ *   <li>The FFT is computed in-place on the scratch buffer via
+ *       {@link FFT#calculateFFT(double[])}.</li>
+ *   <li>Magnitude→dB conversion reads directly from the scratch buffer's
+ *       interleaved layout.</li>
+ * </ul>
+ *
  * <h3>Pipeline (per time frame):</h3>
  * <ol>
- *   <li>Extract a segment of {@code windowSize} samples starting at
- *       {@code frame × hopSize}.</li>
- *   <li>Apply a <b>Hamming window</b> to reduce spectral leakage:
- *       {@code w[n] = 0.54 − 0.46 · cos(2πn / (N−1))}.</li>
- *   <li>Compute the FFT via {@link FFT#calculateFFT(Complex[])}.</li>
- *   <li>Take the magnitude of positive-frequency bins and convert to dB:
- *       {@code dB = 20 · log₁₀(|X[k]| + ε)}.</li>
+ *   <li>Write {@code samples[offset+i] * window[i]} into {@code scratch[2i]}
+ *       and {@code 0.0} into {@code scratch[2i+1]}.</li>
+ *   <li>Compute in-place FFT via {@link FFT#calculateFFT(double[])}.</li>
+ *   <li>Compute magnitude for positive-frequency bins and convert to dB:
+ *       {@code dB = 20 · log₁₀(√(re² + im²) + ε)}.</li>
  * </ol>
  *
  * <h3>Parameters:</h3>
@@ -77,6 +89,11 @@ public class STFTStrategy implements AnalysisStrategy {
 
     /**
      * Computes the STFT spectrogram of the input signal.
+     * <p>
+     * <b>Allocation budget:</b> Outside the frame loop this method allocates
+     * the Hamming window, the scratch buffer, and the output matrix. Inside
+     * the frame loop, <b>zero objects or arrays are allocated</b>.
+     * </p>
      *
      * @param samples    mono time-domain samples
      * @param sampleRate the sampling rate in Hz
@@ -91,7 +108,7 @@ public class STFTStrategy implements AnalysisStrategy {
             throw new IllegalArgumentException("Sample rate must be positive.");
         }
 
-        // Pre-compute Hamming window
+        // Pre-compute Hamming window (allocated once)
         double[] window = hammingWindow(windowSize);
 
         // Number of time frames and frequency bins
@@ -99,6 +116,10 @@ public class STFTStrategy implements AnalysisStrategy {
         int paddedSize = FFT.nextPowerOfTwo(windowSize);
         int freqBins = paddedSize / 2;
 
+        // Pre-allocate the interleaved scratch buffer (reused every frame)
+        double[] scratch = new double[paddedSize * 2];
+
+        // Output dB matrix
         double[][] spectrogramDb = new double[numFrames][freqBins];
         double globalMax = -Double.MAX_VALUE;
         double globalMin = Double.MAX_VALUE;
@@ -106,22 +127,27 @@ public class STFTStrategy implements AnalysisStrategy {
         for (int frame = 0; frame < numFrames; frame++) {
             int offset = frame * hopSize;
 
-            // Extract and window the segment
-            double[] segment = new double[windowSize];
-            for (int i = 0; i < windowSize; i++) {
-                int idx = offset + i;
-                if (idx < samples.length) {
-                    segment[i] = samples[idx] * window[i];
-                }
+            // ── Fused window + interleave pass (zero allocation) ──
+            // Write windowed real samples into even indices, zero into odd
+            int copyLen = Math.min(windowSize, samples.length - offset);
+            for (int i = 0; i < copyLen; i++) {
+                scratch[2 * i] = samples[offset + i] * window[i];
+                scratch[2 * i + 1] = 0.0;
+            }
+            // Zero-pad remainder if segment extends past signal end
+            for (int i = copyLen; i < paddedSize; i++) {
+                scratch[2 * i] = 0.0;
+                scratch[2 * i + 1] = 0.0;
             }
 
-            // FFT
-            Complex[] fftInput = FFT.toComplexArray(segment);
-            Complex[] fftResult = FFT.calculateFFT(fftInput);
+            // ── In-place FFT (zero allocation) ──
+            FFT.calculateFFT(scratch);
 
-            // Magnitude → dB for positive frequencies
+            // ── Magnitude → dB for positive frequencies (zero allocation) ──
             for (int bin = 0; bin < freqBins; bin++) {
-                double mag = fftResult[bin].abs();
+                double re = scratch[2 * bin];
+                double im = scratch[2 * bin + 1];
+                double mag = Math.sqrt(re * re + im * im);
                 double db = 20.0 * Math.log10(mag + EPSILON);
                 spectrogramDb[frame][bin] = db;
 

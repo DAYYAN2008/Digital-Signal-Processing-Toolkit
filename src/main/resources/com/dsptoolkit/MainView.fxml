@@ -15,13 +15,23 @@
 <?import javafx.geometry.Insets?>
 
 <BorderPane xmlns:fx="http://javafx.com/fxml"
+            fx:id="mainStage"
             fx:controller="com.dsptoolkit.ui.MainController"
             styleClass="root-pane"
             prefWidth="1200" prefHeight="800">
 
     <!-- ═══ TOP: Header Toolbar ═══ -->
     <top>
-        <VBox styleClass="toolbar-container">
+        <!--
+             minWidth / maxWidth = -Infinity  →  the node does not impose any
+             preferred width on the BorderPane's layout pass, so the center region
+             is never squeezed or stretched by the toolbar content.
+             prefWidth is bound to the stage width programmatically in
+             MainController.initialize() after the scene is attached.
+        -->
+        <VBox fx:id="toolbarPane"
+              styleClass="toolbar-container"
+              minWidth="-Infinity" maxWidth="-Infinity">
             <!-- Title Bar -->
             <HBox styleClass="title-bar" alignment="CENTER_LEFT" spacing="12">
                 <padding><Insets top="10" right="16" bottom="6" left="16"/></padding>
@@ -74,9 +84,16 @@
         </VBox>
     </top>
 
-    <!-- ═══ CENTER: Visualisation Canvases ═══ -->
+    <!-- ═══ CENTER: Visualisation Canvases ═══
+         -fx-view-order: 1  keeps this node painted behind the toolbar/status-bar
+         overlay layer (view-order 0) so a stretched canvas never bleeds over them.
+         transparent background ensures the BorderPane background shows through
+         without creating a competing paint surface.
+    -->
     <center>
-        <VBox styleClass="canvas-container" spacing="4">
+        <VBox styleClass="canvas-container"
+              style="-fx-view-order: 1; -fx-background-color: transparent;"
+              spacing="4">
             <padding><Insets top="6" right="8" bottom="4" left="8"/></padding>
 
             <!-- Waveform View -->
@@ -91,9 +108,13 @@
         </VBox>
     </center>
 
-    <!-- ═══ BOTTOM: Status Bar ═══ -->
+    <!-- ═══ BOTTOM: Status Bar ═══
+         Same isolation pattern as the toolbar.
+    -->
     <bottom>
-        <HBox styleClass="status-bar" alignment="CENTER_LEFT" spacing="12">
+        <HBox fx:id="statusBarPane"
+              styleClass="status-bar" alignment="CENTER_LEFT" spacing="12"
+              minWidth="-Infinity" maxWidth="-Infinity">
             <padding><Insets top="6" right="16" bottom="6" left="16"/></padding>
             <Label text="●" styleClass="status-dot"/>
             <Label fx:id="statusLabel" text="Ready" styleClass="status-text"/>

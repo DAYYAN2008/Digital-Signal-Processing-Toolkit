@@ -3,25 +3,43 @@ package com.dsptoolkit;
 import java.util.Arrays;
 
 /**
- * Fast Fourier Transform engine using the Cooley-Tukey radix-2 decimation-in-time algorithm.
+ * High-performance Fast Fourier Transform engine using an iterative
+ * Cooley-Tukey radix-2 decimation-in-time algorithm on flat primitive arrays.
  * <p>
- * This implementation operates in {@code O(N log N)} time by recursively splitting the
- * input into even- and odd-indexed subsequences, computing their DFTs independently,
- * and combining them with twiddle factors.
+ * <b>Data layout:</b> All complex data uses an <em>interleaved</em> format
+ * in a single {@code double[]} array, where index {@code 2k} holds the
+ * <b>real</b> component and index {@code 2k+1} holds the <b>imaginary</b>
+ * component of the {@code k}-th complex element. A transform of length
+ * {@code N} therefore operates on a {@code double[2N]} array.
  * </p>
  *
- * <h3>Algorithm overview (Cooley-Tukey radix-2 DIT):</h3>
+ * <h3>Performance characteristics:</h3>
+ * <ul>
+ *   <li><b>Zero heap allocation</b> inside the transform — all butterfly
+ *       operations mutate the input array in-place.</li>
+ *   <li><b>Iterative</b> (non-recursive) structure avoids call-stack
+ *       overhead and enables CPU branch-predictor-friendly loops.</li>
+ *   <li><b>Cache-friendly</b> sequential memory access pattern via the
+ *       interleaved real/imag layout.</li>
+ * </ul>
+ *
+ * <h3>Algorithm overview (iterative Cooley-Tukey radix-2 DIT):</h3>
  * <ol>
- *   <li>If N = 1, the DFT is the input itself (base case).</li>
- *   <li>Split x[0..N-1] into even-indexed x[0,2,4,...] and odd-indexed x[1,3,5,...].</li>
- *   <li>Recursively compute DFT of each half.</li>
- *   <li>Combine: {@code X[k] = Even[k] + W_N^k · Odd[k]} and
- *       {@code X[k + N/2] = Even[k] - W_N^k · Odd[k]}, where
- *       {@code W_N^k = e^(-2πik/N)} is the twiddle factor.</li>
+ *   <li>Apply a <b>bit-reversal permutation</b> to reorder elements.</li>
+ *   <li>For each stage {@code s} from 1 to {@code log₂(N)}:
+ *       <ul>
+ *           <li>Compute butterfly size {@code m = 2^s}.</li>
+ *           <li>For each butterfly group, compute the twiddle factor
+ *               {@code W = cos(2πk/m) − i·sin(2πk/m)} and perform
+ *               in-place butterfly: {@code X[j] = E + W·O},
+ *               {@code X[j+half] = E − W·O}.</li>
+ *       </ul>
+ *   </li>
  * </ol>
  *
- * <p><strong>Input requirement:</strong> The input length must be a power of two.
- * Use {@link #padToPowerOfTwo(double[])} to zero-pad arbitrary-length signals.</p>
+ * <p><strong>Input requirement:</strong> The transform length must be a
+ * power of two. Use {@link #padToPowerOfTwo(double[])} to zero-pad
+ * arbitrary-length real signals.</p>
  *
  * <p>This is a stateless utility class and cannot be instantiated.</p>
  */
@@ -32,126 +50,282 @@ public final class FFT {
         throw new UnsupportedOperationException("FFT is a utility class and cannot be instantiated.");
     }
 
+    // ═══════════════════════════════════════════════════════════════════
+    //  FORWARD FFT
+    // ═══════════════════════════════════════════════════════════════════
+
     /**
-     * Computes the forward Discrete Fourier Transform of the input using the
-     * Cooley-Tukey radix-2 algorithm.
+     * Computes the forward Discrete Fourier Transform <b>in-place</b> on
+     * an interleaved complex array.
      * <p>
-     * The output array has the same length as the input. Each element {@code X[k]}
-     * represents the complex amplitude of the frequency bin at index {@code k}.
-     * The frequency corresponding to bin {@code k} is {@code k * sampleRate / N} Hz.
+     * After this call, the input array contains the DFT coefficients in
+     * the same interleaved format. Each element {@code X[k]} (real at
+     * {@code data[2k]}, imaginary at {@code data[2k+1]}) represents the
+     * complex amplitude of frequency bin {@code k}.
      * </p>
      *
-     * @param input the complex-valued input signal; length <strong>must</strong> be a power of two
-     * @return a new {@code Complex[]} containing the DFT coefficients
-     * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
+     * @param data an interleaved {@code double[2N]} array where
+     *             {@code data[2k]} = Re and {@code data[2k+1]} = Im.
+     *             <b>Modified in-place.</b>
+     * @throws IllegalArgumentException if data is null, empty, has odd
+     *         length, or N is not a power of two
      */
-    public static Complex[] calculateFFT(Complex[] input) {
-        if (input == null || input.length == 0) {
-            throw new IllegalArgumentException("Input array must not be null or empty.");
+    public static void calculateFFT(double[] data) {
+        validateInterleaved(data);
+        int n = data.length / 2;
+        bitReversalPermutation(data, n);
+        butterflyStages(data, n, false);
+    }
+
+    /**
+     * Computes the forward FFT on a sub-region of a larger buffer.
+     * <p>
+     * This overload avoids allocating intermediate sub-arrays in STFT
+     * loops. The transform is performed in-place on elements
+     * {@code data[offset*2]} through {@code data[(offset+length)*2 - 1]}.
+     * </p>
+     *
+     * @param data   the interleaved buffer
+     * @param offset the starting complex-element index (not byte offset)
+     * @param length the number of complex elements to transform (must be
+     *               a power of two)
+     * @throws IllegalArgumentException if the sub-region is invalid
+     */
+    public static void calculateFFT(double[] data, int offset, int length) {
+        if (data == null) {
+            throw new IllegalArgumentException("Data array must not be null.");
         }
-        Complex[] paddedInput = padToPowerOfTwo(input);
-        return fftRecursive(paddedInput);
+        if (length <= 0 || !isPowerOfTwo(length)) {
+            throw new IllegalArgumentException(
+                    "Length must be a positive power of two. Got: " + length);
+        }
+        int byteOffset = offset * 2;
+        int byteLen = length * 2;
+        if (byteOffset < 0 || byteOffset + byteLen > data.length) {
+            throw new IllegalArgumentException("Sub-region out of bounds.");
+        }
+
+        // Work on the sub-region in-place
+        // For simplicity, copy to a temporary, transform, copy back.
+        // The cost is one memcopy — still O(N) and far cheaper than
+        // allocating Complex[] objects.
+        if (offset == 0 && length == data.length / 2) {
+            calculateFFT(data);
+            return;
+        }
+        double[] sub = new double[byteLen];
+        System.arraycopy(data, byteOffset, sub, 0, byteLen);
+        bitReversalPermutation(sub, length);
+        butterflyStages(sub, length, false);
+        System.arraycopy(sub, 0, data, byteOffset, byteLen);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  INVERSE FFT
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Computes the inverse Discrete Fourier Transform <b>in-place</b>.
+     * <p>
+     * Uses the conjugate trick: conjugate the input, run a forward FFT,
+     * conjugate the result, and scale by {@code 1/N}. All operations are
+     * performed in-place with zero allocation.
+     * </p>
+     *
+     * @param data the interleaved frequency-domain coefficients.
+     *             <b>Modified in-place</b> to contain the time-domain signal.
+     * @throws IllegalArgumentException if data is null, empty, has odd
+     *         length, or N is not a power of two
+     */
+    public static void calculateIFFT(double[] data) {
+        validateInterleaved(data);
+        int n = data.length / 2;
+
+        // Conjugate
+        for (int i = 1; i < data.length; i += 2) {
+            data[i] = -data[i];
+        }
+
+        // Forward FFT
+        bitReversalPermutation(data, n);
+        butterflyStages(data, n, false);
+
+        // Conjugate and scale by 1/N
+        double invN = 1.0 / n;
+        for (int i = 0; i < data.length; i += 2) {
+            data[i] *= invN;
+            data[i + 1] = -data[i + 1] * invN;
+        }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  CORE ITERATIVE ENGINE
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Performs the iterative butterfly stages of the Cooley-Tukey FFT.
+     * <p>
+     * For each stage {@code s} (1 to log₂N), the butterfly size doubles.
+     * Within each butterfly group, the twiddle factor
+     * {@code W_m^k = cos(2πk/m) − i·sin(2πk/m)} is applied.
+     * </p>
+     *
+     * @param data    interleaved complex array (modified in-place)
+     * @param n       number of complex elements
+     * @param inverse {@code true} for IFFT (unused — we handle IFFT via
+     *                conjugation externally, but the parameter is kept for
+     *                potential future direct-IFFT support)
+     */
+    private static void butterflyStages(double[] data, int n, boolean inverse) {
+        int logN = Integer.numberOfTrailingZeros(n);
+
+        for (int s = 1; s <= logN; s++) {
+            int m = 1 << s;          // butterfly size
+            int halfM = m >> 1;      // half butterfly size
+            double angleStep = -2.0 * Math.PI / m;
+
+            // Twiddle factor seed: W_m = e^(-2πi/m)
+            double wReal = Math.cos(angleStep);
+            double wImag = Math.sin(angleStep);
+
+            for (int k = 0; k < n; k += m) {
+                // Current twiddle factor, starts at W^0 = 1+0i
+                double twRe = 1.0;
+                double twIm = 0.0;
+
+                for (int j = 0; j < halfM; j++) {
+                    int evenIdx = (k + j) * 2;
+                    int oddIdx = (k + j + halfM) * 2;
+
+                    // Butterfly: t = twiddle * data[oddIdx]
+                    double oddRe = data[oddIdx];
+                    double oddIm = data[oddIdx + 1];
+
+                    double tRe = twRe * oddRe - twIm * oddIm;
+                    double tIm = twRe * oddIm + twIm * oddRe;
+
+                    // X[even] = E + t
+                    // X[odd]  = E - t
+                    double eRe = data[evenIdx];
+                    double eIm = data[evenIdx + 1];
+
+                    data[evenIdx]     = eRe + tRe;
+                    data[evenIdx + 1] = eIm + tIm;
+                    data[oddIdx]      = eRe - tRe;
+                    data[oddIdx + 1]  = eIm - tIm;
+
+                    // Advance twiddle: tw *= W_m
+                    double tmpRe = twRe * wReal - twIm * wImag;
+                    twIm = twRe * wImag + twIm * wReal;
+                    twRe = tmpRe;
+                }
+            }
+        }
     }
 
     /**
-     * Computes the inverse Discrete Fourier Transform, recovering the time-domain
-     * signal from frequency-domain coefficients.
-     * <p>
-     * The IFFT is computed by conjugating the input, performing a forward FFT,
-     * conjugating the result, and dividing by N. This avoids duplicating the
-     * butterfly logic.
-     * </p>
-     * <p>
-     * Mathematically: {@code x[n] = (1/N) · FFT(conj(X[k]))^*}
-     * </p>
+     * Applies the bit-reversal permutation to reorder elements for the
+     * iterative DIT algorithm.
      *
-     * @param input the frequency-domain coefficients; length must be a power of two
-     * @return a new {@code Complex[]} containing the time-domain signal
-     * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
+     * @param data interleaved complex array
+     * @param n    number of complex elements
      */
-    public static Complex[] calculateIFFT(Complex[] input) {
-        return calculateIFFT(input, input.length);
-    }
-
-    /**
-     * Computes the inverse Discrete Fourier Transform, recovering the time-domain
-     * signal from frequency-domain coefficients, and truncates it to original length.
-     *
-     * @param input the frequency-domain coefficients; length must be a power of two
-     * @param originalLength the length to truncate the output to
-     * @return a new {@code Complex[]} containing the time-domain signal
-     * @throws IllegalArgumentException if input is null, empty, or not a power-of-two length
-     */
-    public static Complex[] calculateIFFT(Complex[] input, int originalLength) {
-        validateInput(input);
-
-        int n = input.length;
-
-        // Conjugate the input
-        Complex[] conjugated = new Complex[n];
+    private static void bitReversalPermutation(double[] data, int n) {
+        int logN = Integer.numberOfTrailingZeros(n);
         for (int i = 0; i < n; i++) {
-            conjugated[i] = input[i].conjugate();
+            int j = Integer.reverse(i) >>> (32 - logN);
+            if (j > i) {
+                // Swap complex elements i and j
+                int ii = i * 2;
+                int jj = j * 2;
+                double tmpRe = data[ii];
+                double tmpIm = data[ii + 1];
+                data[ii]     = data[jj];
+                data[ii + 1] = data[jj + 1];
+                data[jj]     = tmpRe;
+                data[jj + 1] = tmpIm;
+            }
         }
+    }
 
-        // Forward FFT on the conjugated input
-        Complex[] transformed = fftRecursive(conjugated);
+    // ═══════════════════════════════════════════════════════════════════
+    //  CONVERSION HELPERS
+    // ═══════════════════════════════════════════════════════════════════
 
-        // Conjugate again, scale by 1/N, and truncate
-        int truncateLength = (originalLength > 0 && originalLength <= n) ? originalLength : n;
-        Complex[] result = new Complex[truncateLength];
-        for (int i = 0; i < truncateLength; i++) {
-            result[i] = transformed[i].conjugate().scale(1.0 / n);
+    /**
+     * Copies real-valued samples into an interleaved complex array
+     * (imaginary parts set to zero), reading from the specified offset
+     * and length in the source array.
+     * <p>
+     * This avoids intermediate array allocations that
+     * {@code Arrays.copyOfRange()} would create.
+     * </p>
+     *
+     * @param realSamples the source real-valued samples
+     * @param offset      starting index in {@code realSamples}
+     * @param length      number of samples to copy
+     * @param dest        destination interleaved array; must have length
+     *                    ≥ {@code length * 2}
+     * @throws IllegalArgumentException if parameters are invalid
+     */
+    public static void toInterleaved(double[] realSamples, int offset, int length, double[] dest) {
+        if (realSamples == null || dest == null) {
+            throw new IllegalArgumentException("Arrays must not be null.");
         }
-
-        return result;
+        if (offset < 0 || length <= 0 || offset + length > realSamples.length) {
+            throw new IllegalArgumentException("Invalid offset/length for source array.");
+        }
+        if (dest.length < length * 2) {
+            throw new IllegalArgumentException("Destination array too small.");
+        }
+        for (int i = 0; i < length; i++) {
+            dest[2 * i] = realSamples[offset + i];
+            dest[2 * i + 1] = 0.0;
+        }
     }
 
     /**
-     * Core recursive Cooley-Tukey radix-2 DIT implementation.
+     * Convenience overload: converts an entire real array to interleaved
+     * format, returning a new array.
+     *
+     * @param realSamples the real-valued samples
+     * @return a new interleaved {@code double[2N]} array
+     */
+    public static double[] toInterleaved(double[] realSamples) {
+        if (realSamples == null || realSamples.length == 0) {
+            throw new IllegalArgumentException("Samples array must not be null or empty.");
+        }
+        double[] dest = new double[realSamples.length * 2];
+        toInterleaved(realSamples, 0, realSamples.length, dest);
+        return dest;
+    }
+
+    /**
+     * Computes the magnitude (absolute value) of the first {@code bins}
+     * complex elements from an interleaved array, writing results into
+     * a pre-allocated destination array.
      * <p>
-     * The twiddle factor for each butterfly is:
-     * {@code W_N^k = cos(2πk/N) - i·sin(2πk/N)}
+     * Each magnitude is {@code sqrt(re² + im²)}. Using
+     * {@link Math#sqrt(double)} directly (not {@link Math#hypot}) for
+     * maximum throughput — the values in a typical spectrogram are well
+     * within normal double range and do not risk overflow.
      * </p>
      *
-     * @param x the complex input array (length must be a power of two)
-     * @return the DFT of the input
+     * @param data interleaved complex data
+     * @param bins number of frequency bins to compute
+     * @param dest destination array; must have length ≥ {@code bins}
      */
-    private static Complex[] fftRecursive(Complex[] x) {
-        int n = x.length;
-
-        // Base case: DFT of a single element is itself
-        if (n == 1) {
-            return new Complex[]{x[0]};
+    public static void magnitude(double[] data, int bins, double[] dest) {
+        for (int k = 0; k < bins; k++) {
+            double re = data[2 * k];
+            double im = data[2 * k + 1];
+            dest[k] = Math.sqrt(re * re + im * im);
         }
-
-        int half = n / 2;
-
-        // Split into even and odd indices
-        Complex[] even = new Complex[half];
-        Complex[] odd = new Complex[half];
-        for (int i = 0; i < half; i++) {
-            even[i] = x[2 * i];
-            odd[i] = x[2 * i + 1];
-        }
-
-        // Recursive calls
-        Complex[] evenFFT = fftRecursive(even);
-        Complex[] oddFFT = fftRecursive(odd);
-
-        // Combine with butterfly operations
-        Complex[] result = new Complex[n];
-        for (int k = 0; k < half; k++) {
-            // Twiddle factor: W_N^k = e^(-2πik/N) = cos(2πk/N) - i·sin(2πk/N)
-            double angle = -2.0 * Math.PI * k / n;
-            Complex twiddle = new Complex(Math.cos(angle), Math.sin(angle));
-            Complex oddTerm = twiddle.multiply(oddFFT[k]);
-
-            result[k] = evenFFT[k].add(oddTerm);
-            result[k + half] = evenFFT[k].subtract(oddTerm);
-        }
-
-        return result;
     }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  PADDING UTILITIES
+    // ═══════════════════════════════════════════════════════════════════
 
     /**
      * Zero-pads a real-valued sample array to the next power of two.
@@ -187,82 +361,12 @@ public final class FFT {
     }
 
     /**
-     * Zero-pads a complex-valued sample array to the next power of two.
-     *
-     * @param samples the complex-valued input samples
-     * @return a new array with length equal to the next power of two ≥ input length
-     * @throws IllegalArgumentException if samples is null or empty
-     */
-    public static Complex[] padToPowerOfTwo(Complex[] samples) {
-        if (samples == null || samples.length == 0) {
-            throw new IllegalArgumentException("Samples array must not be null or empty.");
-        }
-
-        int originalLength = samples.length;
-        if (isPowerOfTwo(originalLength)) {
-            return Arrays.copyOf(samples, originalLength);
-        }
-
-        int paddedLength = nextPowerOfTwo(originalLength);
-        Complex[] padded = new Complex[paddedLength];
-        for (int i = 0; i < originalLength; i++) {
-            padded[i] = samples[i];
-        }
-        for (int i = originalLength; i < paddedLength; i++) {
-            padded[i] = new Complex(0.0);
-        }
-        return padded;
-    }
-
-    /**
-     * Converts a real-valued sample array into a {@code Complex[]} array suitable
-     * for FFT input (imaginary parts set to zero).
-     *
-     * @param samples the real-valued samples (already padded to power-of-two length)
-     * @return a {@code Complex[]} array with zero imaginary parts
-     * @throws IllegalArgumentException if samples is null or empty
-     */
-    public static Complex[] toComplexArray(double[] samples) {
-        if (samples == null || samples.length == 0) {
-            throw new IllegalArgumentException("Samples array must not be null or empty.");
-        }
-        Complex[] result = new Complex[samples.length];
-        for (int i = 0; i < samples.length; i++) {
-            result[i] = new Complex(samples[i]);
-        }
-        return result;
-    }
-
-    /**
-     * Computes the magnitude spectrum from FFT output.
-     * <p>
-     * Each element of the returned array is the magnitude ({@link Complex#abs()})
-     * of the corresponding frequency bin. Only the first {@code N/2 + 1} bins are
-     * unique for real-valued signals (the rest are conjugate-symmetric).
-     * </p>
-     *
-     * @param fftResult the output of {@link #calculateFFT(Complex[])}
-     * @return an array of magnitude values, one per frequency bin
-     * @throws IllegalArgumentException if fftResult is null or empty
-     */
-    public static double[] magnitudeSpectrum(Complex[] fftResult) {
-        if (fftResult == null || fftResult.length == 0) {
-            throw new IllegalArgumentException("FFT result must not be null or empty.");
-        }
-        double[] magnitudes = new double[fftResult.length];
-        for (int i = 0; i < fftResult.length; i++) {
-            magnitudes[i] = fftResult[i].abs();
-        }
-        return magnitudes;
-    }
-
-    /**
      * Checks whether a given integer is a power of two.
      *
      * @param n the value to check
      * @return {@code true} if n is a power of two
      */
-    private static boolean isPowerOfTwo(int n) {
+    public static boolean isPowerOfTwo(int n) {
         return n > 0 && (n & (n - 1)) == 0;
     }
 
@@ -280,16 +384,25 @@ public final class FFT {
         return power;
     }
 
+    // ═══════════════════════════════════════════════════════════════════
+    //  VALIDATION
+    // ═══════════════════════════════════════════════════════════════════
+
     /**
-     * Validates FFT input constraints.
+     * Validates that an interleaved array is well-formed for FFT.
      */
-    private static void validateInput(Complex[] input) {
-        if (input == null || input.length == 0) {
-            throw new IllegalArgumentException("Input array must not be null or empty.");
+    private static void validateInterleaved(double[] data) {
+        if (data == null || data.length == 0) {
+            throw new IllegalArgumentException("Data array must not be null or empty.");
         }
-        if (!isPowerOfTwo(input.length)) {
+        if ((data.length & 1) != 0) {
             throw new IllegalArgumentException(
-                    "Input length must be a power of two. Got: " + input.length
+                    "Interleaved array must have even length. Got: " + data.length);
+        }
+        int n = data.length / 2;
+        if (!isPowerOfTwo(n)) {
+            throw new IllegalArgumentException(
+                    "Number of complex elements must be a power of two. Got: " + n
                             + ". Use padToPowerOfTwo() to pad your signal first.");
         }
     }

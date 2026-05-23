@@ -10,17 +10,26 @@ package com.dsptoolkit;
  *
  * <h3>Frame buffer layout:</h3>
  * <p>
- * {@code cleanedFrames[f][k]} is the cleaned {@link Complex} value for
- * time frame {@code f} and frequency bin {@code k}. Each frame contains
- * {@code windowSize} bins (both positive and mirrored negative frequencies)
- * so it can be passed directly to {@link FFT#calculateIFFT(Complex[])}.
+ * {@code cleanedFrames[f]} is an <b>interleaved</b> {@code double[]} array
+ * of length {@code windowSize * 2}, where index {@code 2k} holds the
+ * <b>real</b> part and index {@code 2k+1} holds the <b>imaginary</b> part
+ * of the cleaned complex spectrum at frequency bin {@code k}. Each frame
+ * contains both positive and mirrored negative frequencies so it can be
+ * passed directly to {@link FFT#calculateIFFT(double[])}.
+ * </p>
+ *
+ * <h3>Performance note:</h3>
+ * <p>
+ * This uses flat {@code double[][]} instead of {@code Complex[][]} to
+ * eliminate object churn. Each frame's array is a contiguous block of
+ * doubles with excellent cache locality for the IFFT pass.
  * </p>
  *
  * @see SpectralSubtractor
  */
 public final class SpectralSubtractionResult {
 
-    private final Complex[][] cleanedFrames;
+    private final double[][] cleanedFrames;
     private final int numFrames;
     private final int freqBins;
     private final int windowSize;
@@ -32,8 +41,8 @@ public final class SpectralSubtractionResult {
     /**
      * Constructs a spectral subtraction result.
      *
-     * @param cleanedFrames  the buffer of cleaned Complex spectra,
-     *                       {@code [numFrames][windowSize]}
+     * @param cleanedFrames  the buffer of cleaned interleaved spectra,
+     *                       {@code [numFrames][windowSize * 2]}
      * @param numFrames      number of STFT frames processed
      * @param freqBins       number of positive-frequency bins (windowSize/2)
      * @param windowSize     the FFT window size used (e.g. 1024)
@@ -42,7 +51,7 @@ public final class SpectralSubtractionResult {
      * @param sampleRate     the signal's sample rate in Hz
      * @param originalLength the original time-domain signal length in samples
      */
-    SpectralSubtractionResult(Complex[][] cleanedFrames, int numFrames,
+    SpectralSubtractionResult(double[][] cleanedFrames, int numFrames,
                               int freqBins, int windowSize, int hopSize,
                               double alpha, double sampleRate, int originalLength) {
         this.cleanedFrames = cleanedFrames;
@@ -58,15 +67,17 @@ public final class SpectralSubtractionResult {
     /**
      * Returns the buffer of cleaned frequency-domain frames.
      * <p>
-     * Each {@code Complex[]} array has length {@code windowSize} and is
-     * ready for IFFT. The positive-frequency bins contain cleaned
-     * magnitudes with preserved original phase; the negative-frequency
-     * bins are conjugate-mirrored for real-signal reconstruction.
+     * Each {@code double[]} array has length {@code windowSize * 2} in
+     * interleaved format (Re at even indices, Im at odd indices) and is
+     * ready for IFFT via {@link FFT#calculateIFFT(double[])}. The
+     * positive-frequency bins contain cleaned magnitudes with preserved
+     * original phase; the negative-frequency bins are conjugate-mirrored
+     * for real-signal reconstruction.
      * </p>
      *
-     * @return the cleaned frames buffer {@code [numFrames][windowSize]}
+     * @return the cleaned frames buffer {@code [numFrames][windowSize * 2]}
      */
-    public Complex[][] getCleanedFrames() {
+    public double[][] getCleanedFrames() {
         return cleanedFrames;
     }
 

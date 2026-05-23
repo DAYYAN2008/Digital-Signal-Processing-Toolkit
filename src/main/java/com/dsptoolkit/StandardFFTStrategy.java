@@ -14,10 +14,10 @@ package com.dsptoolkit;
  * <ol>
  *   <li>Zero-pad the input to the next power of two via
  *       {@link FFT#padToPowerOfTwo(double[])}.</li>
- *   <li>Convert to complex representation with
- *       {@link FFT#toComplexArray(double[])}.</li>
- *   <li>Compute the Cooley-Tukey FFT via
- *       {@link FFT#calculateFFT(Complex[])}.</li>
+ *   <li>Convert to interleaved complex representation with
+ *       {@link FFT#toInterleaved(double[])}.</li>
+ *   <li>Compute the in-place Cooley-Tukey FFT via
+ *       {@link FFT#calculateFFT(double[])}.</li>
  *   <li>Extract positive-frequency magnitudes and convert to dB:
  *       {@code dB = 20 · log₁₀(|X[k]| + ε)}.</li>
  * </ol>
@@ -57,10 +57,12 @@ public class StandardFFTStrategy implements AnalysisStrategy {
 
         // Pad to power of two
         double[] padded = FFT.padToPowerOfTwo(samples);
-        Complex[] complexInput = FFT.toComplexArray(padded);
 
-        // Forward FFT
-        Complex[] fftResult = FFT.calculateFFT(complexInput);
+        // Convert to interleaved complex format
+        double[] interleaved = FFT.toInterleaved(padded);
+
+        // Forward FFT (in-place)
+        FFT.calculateFFT(interleaved);
 
         // Extract positive-frequency magnitudes in dB
         int freqBins = padded.length / 2;
@@ -69,7 +71,9 @@ public class StandardFFTStrategy implements AnalysisStrategy {
         double minDb = Double.MAX_VALUE;
 
         for (int k = 0; k < freqBins; k++) {
-            double mag = fftResult[k].abs();
+            double re = interleaved[2 * k];
+            double im = interleaved[2 * k + 1];
+            double mag = Math.sqrt(re * re + im * im);
             double db = 20.0 * Math.log10(mag + EPSILON);
             magnitudeDb[k] = db;
 

@@ -9,36 +9,36 @@ package com.dsptoolkit;
  * per-bin magnitude subtraction against a pre-computed noise profile.
  * </p>
  *
+ * <h3>Performance design:</h3>
+ * <ul>
+ *   <li>All computation uses flat primitive {@code double[]} arrays in
+ *       interleaved format — <b>zero {@link Complex} objects</b> are
+ *       created during processing.</li>
+ *   <li>A single scratch buffer is pre-allocated and reused for every
+ *       STFT frame's windowing + FFT.</li>
+ *   <li>Magnitude and phase extraction operate directly on the
+ *       interleaved FFT output with no intermediate array copies.</li>
+ * </ul>
+ *
  * <h3>Algorithm (per STFT frame):</h3>
  * <ol>
- *   <li>Extract a 1024-sample segment and apply the Hamming window.</li>
- *   <li>Compute the FFT via {@link FFT#calculateFFT(Complex[])}.</li>
+ *   <li>Extract a 1024-sample segment and apply the Hamming window into
+ *       an interleaved scratch buffer.</li>
+ *   <li>Compute the in-place FFT via {@link FFT#calculateFFT(double[])}.</li>
  *   <li>For each frequency bin, compute the <b>magnitude</b>
- *       ({@link Complex#abs()}) and the <b>phase</b>
- *       ({@link Complex#phase()}).</li>
+ *       ({@code √(re² + im²)}) and the <b>phase</b>
+ *       ({@code atan2(im, re)}).</li>
  *   <li>Perform over-subtraction:
- *       {@code cleanMag[k] = max(currentMag[k] − α · noiseProfile[k], 0)}</li>
+ *       {@code cleanMag[k] = max(currentMag[k] − α · noiseProfile[k],
+ *       β · noiseProfile[k])}</li>
  *   <li>Recombine cleaned magnitude with the <em>original</em> phase to
- *       produce a cleaned {@code Complex[]} spectrum:
- *       {@code cleanBin = cleanMag · (cos(phase) + i·sin(phase))}</li>
+ *       produce a cleaned interleaved spectrum:
+ *       {@code re = cleanMag · cos(phase), im = cleanMag · sin(phase)}</li>
  * </ol>
  *
  * <p>The result is a {@link SpectralSubtractionResult} that holds all cleaned
- * frames in a {@code Complex[][]} buffer, ready for downstream IFFT and
- * overlap-add reconstruction.</p>
- *
- * <h3>Design notes:</h3>
- * <ul>
- *   <li>The existing STFT math is <b>not altered</b>. This class replicates
- *       the same windowing and FFT calls to obtain the full Complex spectrum
- *       (magnitude + phase), which the existing {@link STFTStrategy} discards
- *       in favour of dB magnitudes only.</li>
- *   <li>Phase preservation is critical — the original noisy phase is kept
- *       intact and paired with the cleaned magnitude for reconstruction.</li>
- *   <li>The over-subtraction factor α ≥ 1.0 controls aggressiveness.
- *       Higher α removes more noise but introduces more musical noise
- *       (tonal artifacts).</li>
- * </ul>
+ * frames in a {@code double[][]} buffer (interleaved format), ready for
+ * downstream IFFT and overlap-add reconstruction.</p>
  *
  * @see STFTStrategy
  * @see SpectralSubtractionResult
@@ -66,10 +66,10 @@ public final class SpectralSubtractor {
     /**
      * Performs spectral subtraction on the entire input signal.
      * <p>
-     * The method walks through the signal using STFT framing, computes
-     * the FFT for each frame, subtracts the noise profile from each bin's
-     * magnitude (with over-subtraction factor α), preserves the original
-     * phase, and stores the cleaned Complex spectrum for each frame.
+     * <b>Allocation budget:</b> Outside the frame loop, this method allocates
+     * the Hamming window, scratch buffer, magnitude/phase work arrays, and
+     * the output frame matrix. Inside the frame loop, <b>zero objects or
+     * arrays are allocated</b>.
      * </p>
      *
      * @param samples      the full mono time-domain audio signal
@@ -107,56 +107,53 @@ public final class SpectralSubtractor {
             throw new IllegalArgumentException("Sample rate must be positive. Got: " + sampleRate);
         }
 
-        // ── Pre-compute Hamming window ──
+        // ── Pre-compute Hamming window (allocated once) ──
         double[] window = hammingWindow(WINDOW_SIZE);
 
         // ── Calculate frame count ──
         int numFrames = Math.max(1, (samples.length - WINDOW_SIZE) / HOP_SIZE + 1);
 
+        // ── Pre-allocate work buffers (allocated once, reused every frame) ──
+        double[] scratch = new double[WINDOW_SIZE * 2]; // interleaved FFT buffer
+        double[] magnitude = new double[FREQ_BINS];
+        double[] phase = new double[FREQ_BINS];
+
         // ── Allocate the cleaned frames buffer ──
-        // Each frame stores the FULL windowSize Complex[] spectrum (needed for IFFT)
-        Complex[][] cleanedFrames = new Complex[numFrames][WINDOW_SIZE];
+        // Each frame stores a FULL interleaved complex spectrum (needed for IFFT)
+        double[][] cleanedFrames = new double[numFrames][WINDOW_SIZE * 2];
 
         // ── Processing loop: one STFT frame at a time ──
         for (int frame = 0; frame < numFrames; frame++) {
             int offset = frame * HOP_SIZE;
 
-            // ── Step 1: Extract and window the segment ──
-            double[] segment = new double[WINDOW_SIZE];
+            // ── Step 1: Fused window + interleave (zero allocation) ──
             for (int i = 0; i < WINDOW_SIZE; i++) {
                 int idx = offset + i;
-                if (idx < samples.length) {
-                    segment[i] = samples[idx] * window[i];
-                }
-                // Out-of-bounds samples are implicitly zero-padded
+                scratch[2 * i] = (idx < samples.length) ? samples[idx] * window[i] : 0.0;
+                scratch[2 * i + 1] = 0.0;
             }
 
-            // ── Step 2: FFT ──
-            Complex[] fftInput = FFT.toComplexArray(segment);
-            Complex[] fftResult = FFT.calculateFFT(fftInput);
+            // ── Step 2: In-place FFT (zero allocation) ──
+            FFT.calculateFFT(scratch);
 
             // ── Step 3: Extract magnitude and phase for positive frequencies ──
-            double[] magnitude = new double[FREQ_BINS];
-            double[] phase = new double[FREQ_BINS];
-
             for (int bin = 0; bin < FREQ_BINS; bin++) {
-                magnitude[bin] = fftResult[bin].abs();
-                phase[bin] = fftResult[bin].phase();
+                double re = scratch[2 * bin];
+                double im = scratch[2 * bin + 1];
+                magnitude[bin] = Math.sqrt(re * re + im * im);
+                phase[bin] = Math.atan2(im, re);
             }
 
             // ── Step 4: Spectral subtraction with over-subtraction and spectral floor ──
-            double[] cleanMag = new double[FREQ_BINS];
+            // ── Step 5: Recombine cleaned magnitude + original phase ──
+            double[] outFrame = cleanedFrames[frame];
+
             for (int bin = 0; bin < FREQ_BINS; bin++) {
                 double floor = SPECTRAL_FLOOR_FACTOR * noiseProfile[bin];
-                cleanMag[bin] = Math.max(magnitude[bin] - (alpha * noiseProfile[bin]), floor);
-            }
+                double cleanMag = Math.max(magnitude[bin] - (alpha * noiseProfile[bin]), floor);
 
-            // ── Step 5: Recombine cleaned magnitude + original phase → Complex ──
-            // Positive frequencies (bins 0 to N/2 - 1)
-            for (int bin = 0; bin < FREQ_BINS; bin++) {
-                double re = cleanMag[bin] * Math.cos(phase[bin]);
-                double im = cleanMag[bin] * Math.sin(phase[bin]);
-                cleanedFrames[frame][bin] = new Complex(re, im);
+                outFrame[2 * bin] = cleanMag * Math.cos(phase[bin]);
+                outFrame[2 * bin + 1] = cleanMag * Math.sin(phase[bin]);
             }
 
             // Mirror for negative frequencies (conjugate symmetry for real signals)
@@ -165,12 +162,15 @@ public final class SpectralSubtractor {
             for (int bin = FREQ_BINS; bin < WINDOW_SIZE; bin++) {
                 int mirrorBin = WINDOW_SIZE - bin;
                 if (mirrorBin < FREQ_BINS) {
-                    double re = cleanMag[mirrorBin] * Math.cos(-phase[mirrorBin]);
-                    double im = cleanMag[mirrorBin] * Math.sin(-phase[mirrorBin]);
-                    cleanedFrames[frame][bin] = new Complex(re, im);
+                    double floor = SPECTRAL_FLOOR_FACTOR * noiseProfile[mirrorBin];
+                    double cleanMag = Math.max(magnitude[mirrorBin] - (alpha * noiseProfile[mirrorBin]), floor);
+
+                    outFrame[2 * bin] = cleanMag * Math.cos(-phase[mirrorBin]);
+                    outFrame[2 * bin + 1] = cleanMag * Math.sin(-phase[mirrorBin]);
                 } else {
                     // Nyquist bin — set to zero (safe default)
-                    cleanedFrames[frame][bin] = new Complex(0.0);
+                    outFrame[2 * bin] = 0.0;
+                    outFrame[2 * bin + 1] = 0.0;
                 }
             }
         }

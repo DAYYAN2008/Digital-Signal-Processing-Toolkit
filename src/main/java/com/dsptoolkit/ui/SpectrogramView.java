@@ -4,6 +4,7 @@ import com.dsptoolkit.*;
 import javafx.concurrent.Task;
 import javafx.scene.canvas.Canvas;
 import javafx.scene.canvas.GraphicsContext;
+import javafx.scene.image.PixelFormat;
 import javafx.scene.image.PixelWriter;
 import javafx.scene.image.WritableImage;
 import javafx.scene.paint.Color;
@@ -16,6 +17,19 @@ import javafx.scene.layout.Region;
  * <p>
  * This view is perfectly static and scales to fit its container.
  * </p>
+ *
+ * <h3>Performance design:</h3>
+ * <ul>
+ *   <li>A static 256-entry <b>Magma LUT</b> ({@code int[]}) maps normalized
+ *       magnitudes directly to packed ARGB integers — no {@link Color}
+ *       objects are created during rasterization.</li>
+ *   <li>The spectrogram is rasterized into a pre-allocated
+ *       {@code int[] pixelBuffer} and written to the {@link WritableImage}
+ *       via a single bulk {@link PixelWriter#setPixels} call instead of
+ *       per-pixel {@code setColor()} calls.</li>
+ *   <li>Stereo compositing uses {@link System#arraycopy} on int arrays
+ *       instead of pixel-by-pixel Color read/write.</li>
+ * </ul>
  */
 public class SpectrogramView extends Canvas {
 
@@ -33,7 +47,11 @@ public class SpectrogramView extends Canvas {
     private WritableImage spectrogramImage;
     private volatile boolean computing = false;
 
-    // ── Magma colour map constants ──
+    // ── Magma colour map LUT (256 entries, pre-computed) ──
+    private static final int LUT_SIZE = 256;
+    private static final int[] MAGMA_LUT = new int[LUT_SIZE];
+
+    // ── Magma colour map anchor points ──
     private static final double[] MAGMA_T = {
         0.00, 0.07, 0.13, 0.20, 0.27, 0.33, 0.40, 0.47,
         0.53, 0.60, 0.67, 0.73, 0.80, 0.87, 0.93, 1.00
@@ -50,6 +68,15 @@ public class SpectrogramView extends Canvas {
         0.014, 0.120, 0.263, 0.389, 0.449, 0.465, 0.449, 0.399,
         0.333, 0.268, 0.212, 0.180, 0.192, 0.284, 0.476, 0.750
     };
+
+    static {
+        // Pre-compute the 256-entry Magma LUT once at class load time.
+        // Each entry is a packed 0xAARRGGBB integer (fully opaque).
+        for (int idx = 0; idx < LUT_SIZE; idx++) {
+            double t = idx / (double) (LUT_SIZE - 1);
+            MAGMA_LUT[idx] = magmaArgb(t);
+        }
+    }
 
     public SpectrogramView() {
         super(400, 200);
@@ -113,30 +140,40 @@ public class SpectrogramView extends Canvas {
                     AnalysisResult leftResult  = strategy.analyze(leftSamples, signal.getSampleRate());
                     AnalysisResult rightResult = strategy.analyze(rightSamples, signal.getSampleRate());
 
-                    int halfH = (int) canvasH / 2;
-                    WritableImage leftImg  = renderAnalysisResult(leftResult, (int) canvasW, halfH);
-                    WritableImage rightImg = renderAnalysisResult(rightResult, (int) canvasW, (int) canvasH - halfH);
+                    int imgW = (int) canvasW;
+                    int imgH = (int) canvasH;
+                    int halfH = imgH / 2;
+                    int rightH = imgH - halfH;
 
-                    WritableImage composite = new WritableImage((int) canvasW, (int) canvasH);
-                    PixelWriter cw = composite.getPixelWriter();
+                    // Render each channel into separate int[] buffers
+                    int[] leftPixels  = renderAnalysisToBuffer(leftResult, imgW, halfH);
+                    int[] rightPixels = renderAnalysisToBuffer(rightResult, imgW, rightH);
 
-                    for (int y = 0; y < halfH; y++) {
-                        for (int x = 0; x < (int) canvasW; x++) {
-                            cw.setColor(x, y, leftImg.getPixelReader().getColor(x, y));
-                        }
-                    }
-                    int rightH = (int) canvasH - halfH;
-                    for (int y = 0; y < rightH; y++) {
-                        for (int x = 0; x < (int) canvasW; x++) {
-                            cw.setColor(x, halfH + y, rightImg.getPixelReader().getColor(x, y));
-                        }
-                    }
+                    // Composite into a single image via bulk arraycopy
+                    int[] composite = new int[imgW * imgH];
+                    System.arraycopy(leftPixels, 0, composite, 0, imgW * halfH);
+                    System.arraycopy(rightPixels, 0, composite, imgW * halfH, imgW * rightH);
 
-                    return composite;
+                    WritableImage image = new WritableImage(imgW, imgH);
+                    image.getPixelWriter().setPixels(
+                            0, 0, imgW, imgH,
+                            PixelFormat.getIntArgbInstance(),
+                            composite, 0, imgW);
+                    return image;
                 } else {
                     double[] monoSamples = AudioIO.getChannel(signal, 0);
                     AnalysisResult result = strategy.analyze(monoSamples, signal.getSampleRate());
-                    return renderAnalysisResult(result, (int) canvasW, (int) canvasH);
+
+                    int imgW = (int) canvasW;
+                    int imgH = (int) canvasH;
+                    int[] pixels = renderAnalysisToBuffer(result, imgW, imgH);
+
+                    WritableImage image = new WritableImage(imgW, imgH);
+                    image.getPixelWriter().setPixels(
+                            0, 0, imgW, imgH,
+                            PixelFormat.getIntArgbInstance(),
+                            pixels, 0, imgW);
+                    return image;
                 }
             }
         };
@@ -158,65 +195,91 @@ public class SpectrogramView extends Canvas {
         thread.start();
     }
 
-    private WritableImage renderAnalysisResult(AnalysisResult result, int imgW, int imgH) {
+    /**
+     * Dispatches to the correct renderer and returns the raw ARGB pixel buffer.
+     */
+    private int[] renderAnalysisToBuffer(AnalysisResult result, int imgW, int imgH) {
         return switch (result.getType()) {
-            case SPECTROGRAM -> renderSpectrogram(result, imgW, imgH);
-            case SPECTRUM    -> renderSpectrum(result, imgW, imgH);
+            case SPECTROGRAM -> renderSpectrogramBuffer(result, imgW, imgH);
+            case SPECTRUM    -> renderSpectrumBuffer(result, imgW, imgH);
         };
     }
 
-    private WritableImage renderSpectrogram(AnalysisResult result, int imgW, int imgH) {
+    // ═══════════════════════════════════════════════════════════════════
+    //  SPECTROGRAM RASTERIZATION (zero Color objects)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Rasterizes a spectrogram into a flat {@code int[]} ARGB pixel buffer.
+     * <p>
+     * Uses the pre-computed {@link #MAGMA_LUT} for O(1) colour lookup —
+     * no {@link Color} objects are created. The entire buffer is written
+     * to the {@link WritableImage} via a single bulk
+     * {@link PixelWriter#setPixels} call by the caller.
+     * </p>
+     */
+    private int[] renderSpectrogramBuffer(AnalysisResult result, int imgW, int imgH) {
         double[][] spectrogramDb = result.getSpectrogram();
         int numFrames = spectrogramDb.length;
         int freqBins = result.getFreqBins();
         double globalMax = result.getMaxDb();
         double floor = globalMax - dynamicRangeDb;
+        double range = globalMax - floor;
+        double invRange = (range > 0) ? 1.0 / range : 0.0;
 
-        WritableImage image = new WritableImage(imgW, imgH);
-        PixelWriter pw = image.getPixelWriter();
+        int[] pixels = new int[imgW * imgH];
 
         for (int px = 0; px < imgW; px++) {
             int frame = (int) ((px / (double) imgW) * numFrames);
-            frame = Math.min(frame, numFrames - 1);
+            if (frame >= numFrames) frame = numFrames - 1;
+
+            double[] frameData = spectrogramDb[frame];
 
             for (int py = 0; py < imgH; py++) {
                 int bin = (int) (((imgH - 1 - py) / (double) (imgH - 1)) * (freqBins - 1));
-                bin = Math.min(bin, freqBins - 1);
+                if (bin >= freqBins) bin = freqBins - 1;
 
-                double db = spectrogramDb[frame][bin];
-                double normalized = (db - floor) / (globalMax - floor);
-                normalized = Math.max(0.0, Math.min(1.0, normalized));
+                double db = frameData[bin];
+                double normalized = (db - floor) * invRange;
 
-                pw.setColor(px, py, magmaColor(normalized));
+                // Clamp and map to LUT index
+                int lutIdx;
+                if (normalized <= 0.0) lutIdx = 0;
+                else if (normalized >= 1.0) lutIdx = LUT_SIZE - 1;
+                else lutIdx = (int) (normalized * (LUT_SIZE - 1));
+
+                pixels[py * imgW + px] = MAGMA_LUT[lutIdx];
             }
         }
 
-        return image;
+        return pixels;
     }
 
-    private WritableImage renderSpectrum(AnalysisResult result, int imgW, int imgH) {
+    /**
+     * Rasterizes a 1-D spectrum bar chart into a flat ARGB pixel buffer.
+     */
+    private int[] renderSpectrumBuffer(AnalysisResult result, int imgW, int imgH) {
         double[] spectrumDb = result.getSpectrum();
         int freqBins = spectrumDb.length;
         double globalMax = result.getMaxDb();
         double floor = globalMax - dynamicRangeDb;
+        double range = globalMax - floor;
+        double invRange = (range > 0) ? 1.0 / range : 0.0;
 
-        WritableImage image = new WritableImage(imgW, imgH);
-        PixelWriter pw = image.getPixelWriter();
+        int bgColor = MAGMA_LUT[0];
+        int[] pixels = new int[imgW * imgH];
 
-        Color bg = magmaColor(0.0);
-        for (int x = 0; x < imgW; x++) {
-            for (int y = 0; y < imgH; y++) {
-                pw.setColor(x, y, bg);
-            }
-        }
+        // Fill background
+        java.util.Arrays.fill(pixels, bgColor);
 
         for (int px = 0; px < imgW; px++) {
             int bin = (int) ((px / (double) imgW) * freqBins);
-            bin = Math.min(bin, freqBins - 1);
+            if (bin >= freqBins) bin = freqBins - 1;
 
             double db = spectrumDb[bin];
-            double normalized = (db - floor) / (globalMax - floor);
-            normalized = Math.max(0.0, Math.min(1.0, normalized));
+            double normalized = (db - floor) * invRange;
+            if (normalized < 0.0) normalized = 0.0;
+            else if (normalized > 1.0) normalized = 1.0;
 
             int barHeight = (int) (normalized * imgH);
             int barTop = imgH - barHeight;
@@ -224,14 +287,33 @@ public class SpectrogramView extends Canvas {
             for (int py = barTop; py < imgH; py++) {
                 double vertNorm = 1.0 - ((py - barTop) / (double) Math.max(1, barHeight));
                 double colorVal = vertNorm * normalized;
-                pw.setColor(px, py, magmaColor(colorVal));
+
+                int lutIdx;
+                if (colorVal <= 0.0) lutIdx = 0;
+                else if (colorVal >= 1.0) lutIdx = LUT_SIZE - 1;
+                else lutIdx = (int) (colorVal * (LUT_SIZE - 1));
+
+                pixels[py * imgW + px] = MAGMA_LUT[lutIdx];
             }
         }
 
-        return image;
+        return pixels;
     }
 
-    private static Color magmaColor(double t) {
+    // ═══════════════════════════════════════════════════════════════════
+    //  LUT COMPUTATION (static, runs once at class load)
+    // ═══════════════════════════════════════════════════════════════════
+
+    /**
+     * Computes the packed ARGB integer for a normalized value {@code t ∈ [0,1]}
+     * by interpolating the Magma colour map anchor points.
+     * <p>
+     * This is called only during static initialization to populate the LUT.
+     * At runtime, the LUT is indexed directly — this method is never called
+     * in hot loops.
+     * </p>
+     */
+    private static int magmaArgb(double t) {
         t = Math.max(0.0, Math.min(1.0, t));
 
         int i = 0;
@@ -252,12 +334,34 @@ public class SpectrogramView extends Canvas {
         double g = MAGMA_G[i] + frac * (MAGMA_G[i + 1] - MAGMA_G[i]);
         double b = MAGMA_B[i] + frac * (MAGMA_B[i + 1] - MAGMA_B[i]);
 
-        return Color.color(
-                Math.max(0, Math.min(1, r)),
-                Math.max(0, Math.min(1, g)),
-                Math.max(0, Math.min(1, b))
-        );
+        int ri = (int) (Math.max(0, Math.min(1, r)) * 255 + 0.5);
+        int gi = (int) (Math.max(0, Math.min(1, g)) * 255 + 0.5);
+        int bi = (int) (Math.max(0, Math.min(1, b)) * 255 + 0.5);
+
+        return 0xFF000000 | (ri << 16) | (gi << 8) | bi;
     }
+
+    /**
+     * Converts a LUT index back to a JavaFX {@link Color} for the
+     * overlay legend (which uses GC drawing, not pixel buffers).
+     */
+    private static Color magmaColor(double t) {
+        t = Math.max(0.0, Math.min(1.0, t));
+        int lutIdx;
+        if (t <= 0.0) lutIdx = 0;
+        else if (t >= 1.0) lutIdx = LUT_SIZE - 1;
+        else lutIdx = (int) (t * (LUT_SIZE - 1));
+
+        int argb = MAGMA_LUT[lutIdx];
+        double r = ((argb >> 16) & 0xFF) / 255.0;
+        double g = ((argb >> 8) & 0xFF) / 255.0;
+        double b = (argb & 0xFF) / 255.0;
+        return Color.color(r, g, b);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    //  CANVAS RENDERING
+    // ═══════════════════════════════════════════════════════════════════
 
     private void renderToCanvas() {
         GraphicsContext gc = getGraphicsContext2D();
